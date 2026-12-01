@@ -22,6 +22,7 @@ class FlowStore:
         self.retention_hours = max(1, int(os.getenv("FLOW_RETENTION_HOURS", "1")))
         self.aggregate_retention_days = max(7, int(os.getenv("FLOW_AGG_RETENTION_DAYS", "30")))
         configured_durable = os.getenv("FLOW_STORAGE_DURABLE", "false").lower() in {"1", "true", "yes"}
+        self.sqlite_durable = configured_durable
         self.durable = self.storage == "postgres" or configured_durable
         self.pg_connection: Any = None
         self.db_lock = threading.Lock()
@@ -29,6 +30,17 @@ class FlowStore:
         self.dropped = 0
         self.saved = 0
         self.last_prune = time.monotonic()
+
+    def use_sqlite_fallback(self) -> None:
+        """Keep market feeds available when the optional Postgres store is down."""
+        if self.pg_connection is not None:
+            try:
+                self.pg_connection.close()
+            except Exception:
+                pass
+        self.pg_connection = None
+        self.storage = "sqlite"
+        self.durable = self.sqlite_durable
 
     def initialize(self) -> None:
         if self.storage == "postgres":

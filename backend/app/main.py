@@ -1563,7 +1563,17 @@ async def lifespan(_: FastAPI):
     global service
     service = MarketService()
     service.flow_store = FlowStore()
-    await asyncio.to_thread(service.flow_store.initialize)
+    try:
+        await asyncio.to_thread(service.flow_store.initialize)
+    except Exception as error:
+        # Flow persistence is auxiliary; a stale/unavailable Postgres URL must
+        # not prevent the market API and chart feeds from starting.
+        log.warning(
+            "Flow Postgres initialization failed; falling back to SQLite",
+            extra={"error_type": type(error).__name__},
+        )
+        service.flow_store.use_sqlite_fallback()
+        await asyncio.to_thread(service.flow_store.initialize)
     writer_task = asyncio.create_task(service.flow_store.writer())
     collector_task = asyncio.create_task(service.collect_all_trades())
     yield
@@ -1651,7 +1661,14 @@ def validate_market(market: str) -> str:
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "service": "nexus-market-api", "symbols": SYMBOLS, "time": int(time.time() * 1000)}
+    running_service = globals().get("service")
+    store = running_service.flow_store if running_service else None
+    return {
+        "status": "ok", "service": "nexus-market-api", "symbols": SYMBOLS,
+        "storage": store.storage if store else "unavailable",
+        "storageDurable": store.durable if store else False,
+        "time": int(time.time() * 1000),
+    }
 
 @app.get("/api/markets")
 async def markets(market: str = Query("spot")):
