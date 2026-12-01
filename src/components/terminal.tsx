@@ -572,11 +572,12 @@ export default function Terminal() {
         </section>
       </div>
 
-        </div>
-
-
-
-        <aside className="rightstack">
+        <section className="strategy-section" aria-label="Painéis das estratégias">
+          <div className="strategy-section-head">
+            <span className="paneltitle">Painéis das estratégias</span>
+            <span className="subtle">ATIVO · {nameOf(symbol)}</span>
+          </div>
+          <div className="strategy-grid">
           <section className="panel" id="reversal-signals"><div className="panelhead"><span className="paneltitle">Reversão · {nameOf(symbol)}</span><span className={`badge ${latestReversal?.direction === "BUY" ? "good" : latestReversal?.direction === "SELL" ? "neg" : ""}`}>{latestReversal ? `ÚLTIMO ${latestReversal.direction}` : "SEM SINAL"}</span></div>
             <div className="reversal-body">
               {reversalError ? <div className="loading">Sinais de reversão indisponíveis no momento.</div> : latestReversal ? <><div className={`reversal-score ${latestReversal.direction === "BUY" ? "pos" : "neg"}`}><strong>{latestReversal.direction}</strong><span>{latestReversal.strength.toUpperCase()} · {latestReversal.score}/100</span></div><div className="reversal-description">{latestReversal.pattern} · {latestReversal.source} · {latestReversal.sigma.toFixed(1)}σ</div><div className="reversal-description">Banda {fmtPrice(latestReversal.bandPrice)} · candle {fmtTime(latestReversal.time * 1000)}</div></> : reversalCandidate ? <><div className="reversal-score muted"><strong>{reversalCandidate.direction} · NÃO VALIDADO</strong><span>{reversalCandidate.strength.toUpperCase()} · {reversalCandidate.score}/100</span></div><div className="reversal-description">{reversalCandidate.suppressedByCooldown ? `Bloqueado pelo cooldown de ${cooldownCandles} candles` : `Score abaixo do mínimo ou sinal preliminar · ${reversalCandidate.pattern}`}</div></> : <div className="loading compact">Aguardando toque em banda ≥{minSigma.toFixed(1)}σ e rejeição confirmada por candle fechado.</div>}
@@ -610,7 +611,9 @@ export default function Terminal() {
             </div>
           </section>
 
-        </aside>
+          </div>
+        </section>
+        </div>
       </div>
 
       <div className="scanner-insights">
