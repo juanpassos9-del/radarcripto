@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import MarketChart, { type RiskRewardLevels } from "@/components/market-chart";
-import { fmtPrice, getJson, getMarketWsToken, type BreakoutSignalData, type Candle, type ChartOverlays, type MarketSnapshot, type ReversalSignalData, type TrendSignalData, type VolatilityZones, type VwapDeviationSignalData } from "@/lib/market";
+import { fmtPrice, getJson, getMarketWsBase, getMarketWsToken, type BreakoutSignalData, type Candle, type ChartOverlays, type MarketSnapshot, type ReversalSignalData, type TrendSignalData, type VolatilityZones, type VwapDeviationSignalData } from "@/lib/market";
 
 const instruments = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "ADAUSDT", "DOGEUSDT", "AVAXUSDT", "LINKUSDT", "DOTUSDT", "LTCUSDT", "BCHUSDT", "SUIUSDT", "TRXUSDT", "NEARUSDT", "APTUSDT", "ARBUSDT", "OPUSDT", "INJUSDT", "FILUSDT", "UNIUSDT", "ETCUSDT", "ATOMUSDT", "AAVEUSDT", "WIFUSDT"];
 const timeframes = ["1m", "5m", "15m", "1h", "4h", "1d"];
@@ -50,10 +50,8 @@ export default function PerpetualMiniChart({ symbol, onSymbolChange, snapshot, v
         const token = await getMarketWsToken(refreshToken);
         refreshToken = false;
         if (!active) return;
-        const apiOrigin = process.env.NEXT_PUBLIC_MARKET_API_URL?.replace(/\/+$/, "");
-        const wsOrigin = apiOrigin ? apiOrigin.replace(/^http/, "ws") : process.env.NEXT_PUBLIC_MARKET_WS_URL || "ws://127.0.0.1:8001";
         const params = new URLSearchParams({ symbol, interval, market: "perpetual" });
-        socket = new WebSocket(`${wsOrigin}/ws/market?${params}`, ["nexus-market-v1", token]);
+        socket = new WebSocket(`${getMarketWsBase()}/ws/market?${params}`, ["nexus-market-v1", token]);
         socket.onopen = () => { retryDelay = 1_000; if (pollTimer) window.clearInterval(pollTimer); pollTimer = 0; void refreshCandles(); };
         socket.onmessage = event => {
           try {

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import { ArrowLeft, LogOut, Search, Wifi } from "lucide-react";
 import MarketChart from "@/components/market-chart";
-import { fmtCompact, fmtPrice, fmtTime, getJson, getMarketWsToken, type BreakoutSignalData, type Candle, type ChartOverlays, type ReversalSignalData, type Trade, type TrendSignalData, type VolatilityZones, type VwapDeviationSignalData } from "@/lib/market";
+import { fmtCompact, fmtPrice, fmtTime, getJson, getMarketWsBase, getMarketWsToken, type BreakoutSignalData, type Candle, type ChartOverlays, type ReversalSignalData, type Trade, type TrendSignalData, type VolatilityZones, type VwapDeviationSignalData } from "@/lib/market";
 
 type Instrument = { symbol: string; name: string; category: "indices" | "forex" | "commodities" | "stocks" | "rates"; minimumNotional?: number; pricePrecision?: number; quoteVolume24h?: number };
 type TradfiMarket = {
@@ -66,8 +66,7 @@ function useTradfiCandleStream(symbol: string, interval: string, setCandles: Dis
         const token = await getMarketWsToken(refreshToken);
         refreshToken = false;
         if (!active) return;
-        const apiOrigin = process.env.NEXT_PUBLIC_MARKET_API_URL?.replace(/\/+$/, "") || window.location.origin;
-        const url = new URL("/ws/tradfi/candles", apiOrigin.replace(/^http/, "ws"));
+        const url = new URL("/ws/tradfi/candles", getMarketWsBase());
         url.searchParams.set("symbol", symbol);
         url.searchParams.set("interval", interval);
         socket = new WebSocket(url, ["nexus-market-v1", token]);
@@ -290,9 +289,7 @@ export default function TradfiTerminal() {
         const token = await getMarketWsToken(refreshToken);
         refreshToken = false;
         if (!active) return;
-        const apiOrigin = process.env.NEXT_PUBLIC_MARKET_API_URL?.replace(/\/+$/, "") || window.location.origin;
-        const wsOrigin = apiOrigin.replace(/^http/, "ws");
-        const url = new URL("/ws/tradfi/watchlist", wsOrigin);
+        const url = new URL("/ws/tradfi/watchlist", getMarketWsBase());
         url.searchParams.set("category", category);
         socket = new WebSocket(url, ["nexus-market-v1", token]);
         socket.onopen = () => {

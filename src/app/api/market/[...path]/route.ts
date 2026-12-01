@@ -7,10 +7,14 @@ const STARTUP_RETRY_STATUSES = new Set([502, 503, 504]);
 const sleep = (milliseconds: number) => new Promise(resolve => setTimeout(resolve, milliseconds));
 
 async function proxy(request: NextRequest, context: { params: Promise<{ path: string[] }> }) {
-  const origins = [...new Set([
+  const configuredOrigins = [
     process.env.NEXUS_API_ORIGIN,
     process.env.NEXT_PUBLIC_MARKET_API_URL,
-  ].map(value => value?.trim().replace(/\/+$/, "")).filter((value): value is string => Boolean(value)))];
+  ].map(value => value?.trim().replace(/\/+$/, "")).filter((value): value is string => Boolean(value));
+  const origins = [...new Set([
+    ...configuredOrigins,
+    ...(process.env.RENDER ? ["https://nexus-terminal-api.onrender.com"] : []),
+  ])];
   if (!origins.length) {
     return NextResponse.json({ detail: "A origem da API de mercado não está configurada no serviço web." }, { status: 503 });
   }
@@ -37,6 +41,10 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
           await upstream.body?.cancel();
           await sleep(1_000);
           continue;
+        }
+        if (STARTUP_RETRY_STATUSES.has(upstream.status) && index < origins.length - 1) {
+          await upstream.body?.cancel();
+          break;
         }
         return new NextResponse(upstream.body, {
           status: upstream.status,

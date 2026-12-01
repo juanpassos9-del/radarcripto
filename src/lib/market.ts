@@ -106,6 +106,22 @@ async function authorizedFetch(url: string): Promise<Response> {
 export function getMarketWsToken(forceRefresh = false) {
   return getMarketToken("ws", forceRefresh);
 }
+
+export function getMarketWsBase() {
+  const configuredApiOrigin = process.env.NEXT_PUBLIC_MARKET_API_URL?.trim().replace(/\/+$/, "");
+  if (configuredApiOrigin) return configuredApiOrigin.replace(/^http/, "ws");
+
+  const configuredWsUrl = process.env.NEXT_PUBLIC_MARKET_WS_URL?.trim();
+  if (configuredWsUrl) {
+    try { return new URL(configuredWsUrl).origin; } catch { /* Use the environment default below. */ }
+  }
+
+  if (typeof window !== "undefined" && window.location.hostname === "nexus-terminal-web.onrender.com") {
+    return "wss://nexus-terminal-api.onrender.com";
+  }
+  return "ws://127.0.0.1:8001";
+}
+
 export const marketDataLabel = "HYPERLIQUID PERPETUAL · USD";
 export const fmtPrice = (value: number | null | undefined, digits = 2) => value == null ? "—" : new Intl.NumberFormat("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(value);
 export const fmtCompact = (value: number | null | undefined) => value == null ? "—" : new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 2 }).format(value);

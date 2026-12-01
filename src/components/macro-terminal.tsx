@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { Activity, ArrowLeft, ArrowUpRight, Bell, BellRing, Database, Gauge, LogOut, Radio, Waves } from "lucide-react";
-import { fmtCompact, fmtPrice, fmtTime, getJson, getMarketWsToken } from "@/lib/market";
+import { fmtCompact, fmtPrice, fmtTime, getJson, getMarketWsBase, getMarketWsToken } from "@/lib/market";
 
 type MacroAsset = {
   key: string; symbol: string; label: string; category: string; color: string;
@@ -343,8 +343,7 @@ export default function MacroTerminal() {
         const token = await getMarketWsToken(refreshToken);
         refreshToken = false;
         if (!active) return;
-        const apiOrigin = process.env.NEXT_PUBLIC_MARKET_API_URL?.replace(/\/+$/, "") || window.location.origin;
-        const url = new URL("/ws/tradfi/macro", apiOrigin.replace(/^http/, "ws"));
+        const url = new URL("/ws/tradfi/macro", getMarketWsBase());
         socket = new WebSocket(url, ["nexus-market-v1", token]);
         socket.onopen = () => { setConnected(true); delay = 1000; };
         socket.onmessage = event => {

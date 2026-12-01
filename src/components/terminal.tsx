@@ -6,7 +6,7 @@ import PerpetualMiniChart from "@/components/perpetual-mini-chart";
 import MarketScanner from "@/components/market-scanner";
 import MarketAlerts from "@/components/market-alerts";
 import MarketContext from "@/components/market-context";
-import { fmtCompact, fmtPrice, fmtTime, getJson, getMarketWsToken, marketDataLabel, type BreakoutSignalData, type Candle, type ChartOverlays, type MarketSnapshot, type ReversalSignalData, type ScannerFlowSnapshot, type Trade, type TrendSignalData, type VolatilityZones, type VwapDeviationSignalData } from "@/lib/market";
+import { fmtCompact, fmtPrice, fmtTime, getJson, getMarketWsBase, getMarketWsToken, marketDataLabel, type BreakoutSignalData, type Candle, type ChartOverlays, type MarketSnapshot, type ReversalSignalData, type ScannerFlowSnapshot, type Trade, type TrendSignalData, type VolatilityZones, type VwapDeviationSignalData } from "@/lib/market";
 
 const assets = [
   "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT",
@@ -319,10 +319,7 @@ export default function Terminal() {
       polling = true;
       void loadAsset().finally(() => { polling = false; });
     }, 20_000);
-    const marketApiUrl = process.env.NEXT_PUBLIC_MARKET_API_URL;
-    const streamUrl = marketApiUrl
-      ? `${marketApiUrl.replace(/^http:/, "ws:").replace(/^https:/, "wss:").replace(/\/+$/, "")}/ws/market`
-      : process.env.NEXT_PUBLIC_MARKET_WS_URL || "ws://127.0.0.1:8001/ws/market";
+    const streamUrl = `${getMarketWsBase()}/ws/market`;
     let socket: WebSocket | null = null;
     let poll: number | null = null;
     let reconnect: number | null = null;

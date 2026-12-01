@@ -9,6 +9,8 @@ services:
     name: nexus-terminal-web
     runtime: docker
     plan: free
+    branch: main
+    autoDeployTrigger: commit
     dockerfilePath: ./Dockerfile
     dockerContext: .
     healthCheckPath: /health
@@ -20,10 +22,7 @@ services:
           type: web
           envVarKey: RENDER_EXTERNAL_URL
       - key: NEXT_PUBLIC_MARKET_API_URL
-        fromService:
-          name: nexus-terminal-api
-          type: web
-          envVarKey: RENDER_EXTERNAL_URL
+        value: https://nexus-terminal-api.onrender.com
       - key: NEXT_PUBLIC_MARKET_MODE
         value: perpetual
       - key: AUTH_SECRET
@@ -35,6 +34,8 @@ services:
     name: nexus-terminal-api
     runtime: docker
     plan: free
+    branch: main
+    autoDeployTrigger: commit
     dockerfilePath: ./backend/Dockerfile
     dockerContext: .
     healthCheckPath: /health
