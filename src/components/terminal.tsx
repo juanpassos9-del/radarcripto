@@ -17,9 +17,13 @@ const assets = [
 ];
 const intervals = ["1m", "5m", "15m", "1h", "4h", "1d"];
 const nameOf = (symbol: string) => symbol.replace("USDT", "");
+type ChartPreset = "standard" | "dual" | "single" | "six";
+const chartPresetKey = "nexus-perpetual-chart-preset-v1";
 export default function Terminal() {
   const [symbol, setSymbol] = useState("BTCUSDT");
-  const [miniSymbols, setMiniSymbols] = useState(["ETHUSDT", "AAVEUSDT"]);
+  const [miniSymbols, setMiniSymbols] = useState(["ETHUSDT", "AAVEUSDT", "SOLUSDT", "LINKUSDT", "DOGEUSDT"]);
+  const [chartPreset, setChartPreset] = useState<ChartPreset>("standard");
+  const [chartPresetReady, setChartPresetReady] = useState(false);
   const [watchlistCollapsed, setWatchlistCollapsed] = useState(false);
   const [interval, setInterval] = useState("5m");
   const [mainChartStyle, setMainChartStyle] = useState<"candles" | "line">("candles");
@@ -81,6 +85,16 @@ export default function Terminal() {
   const [apiState, setApiState] = useState<"checking" | "connected" | "error">("checking");
   const [apiMessage, setApiMessage] = useState("");
   const [betaLimitMessage, setBetaLimitMessage] = useState("");
+
+  useEffect(() => {
+    const stored = window.localStorage.getItem(chartPresetKey) as ChartPreset | null;
+    if (stored && ["standard", "dual", "single", "six"].includes(stored)) setChartPreset(stored);
+    setChartPresetReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (chartPresetReady) window.localStorage.setItem(chartPresetKey, chartPreset);
+  }, [chartPreset, chartPresetReady]);
 
   useEffect(() => {
     const updateClock = () => setClock(Date.now());
@@ -471,6 +485,11 @@ export default function Terminal() {
         </aside>
 
         <div className="chart-flow-column">
+        <div className="chart-preset-toolbar" role="group" aria-label="Layouts de gráficos">
+          <span className="subtle">LAYOUT</span>
+          {([ ["standard", "1 grande + 2 menores"], ["dual", "2 grandes"], ["single", "1 gráfico"], ["six", "6 gráficos"] ] as [ChartPreset, string][]).map(([preset, label]) => <button key={preset} type="button" className={chartPreset === preset ? "active" : ""} aria-pressed={chartPreset === preset} onClick={() => setChartPreset(preset)}>{label}</button>)}
+        </div>
+        <div className={`chart-preset-layout preset-${chartPreset}`}>
         <section className="panel mainchart"><div className="assetbar"><div><h2>{nameOf(symbol)} <span style={{ color: "#7b8795", fontWeight: 400 }}>/ USD</span></h2><span className="subtle">HYPERLIQUID · PERP</span></div><span className="largeprice mono">{fmtPrice(current?.price, current?.price && current.price < 10 ? 4 : 2)}</span><span className={`asset-change ${directionClass(current?.change24h)}`}>{current?.change24h == null ? "—" : `${current.change24h >= 0 ? "+" : ""}${current.change24h.toFixed(2)}%`}</span><button className="iconbtn" title="Tela cheia" onClick={() => document.querySelector(".mainchart")?.requestFullscreen()}><Maximize2 size={14}/></button></div>
           <div className="charttools"><span className="subtle">TF</span>{intervals.map(tf => <button key={tf} className={interval === tf ? "active" : ""} onClick={() => setInterval(tf)}>{tf.toUpperCase()}</button>)}<button className={`volume-toggle ${mainChartStyle === "candles" ? "active" : ""}`} aria-pressed={mainChartStyle === "candles"} onClick={() => setMainChartStyle("candles")}>CANDLE</button><button className={`volume-toggle ${mainChartStyle === "line" ? "active" : ""}`} aria-pressed={mainChartStyle === "line"} onClick={() => setMainChartStyle("line")}>LINHA</button><button className={showGarchZones ? "active" : ""} onClick={() => setShowGarchZones(v => !v)}>GARCH</button><button className={showHvZones ? "active" : ""} onClick={() => setShowHvZones(v => !v)}>HV252</button><button className={`volume-toggle ${showAnchoredVwaps ? "active" : ""}`} title="Exibe VWAPs ancoradas no início do dia, semana e mês UTC" onClick={() => setShowAnchoredVwaps(v => !v)}>VWAP D/S/M</button><button className={`volume-toggle ${showPreviousLevels ? "active" : ""}`} title="Exibe máximas e mínimas do dia, semana e mês anteriores (UTC)" onClick={() => setShowPreviousLevels(v => !v)}>H/L ANT.</button><button className={`volume-toggle ${monochromeChart ? "active" : ""}`} title="Alterna as cores das zonas GARCH/HV252, VWAPs e máximas/mínimas anteriores" aria-pressed={monochromeChart} onClick={() => setMonochromeChart(value => !value)}>MONO</button><button className={`volume-toggle ${showVolumeAnomalies ? "active" : ""}`} title="Destaca candles com volume de pelo menos 1,5× a média dos 20 candles anteriores" onClick={() => setShowVolumeAnomalies(v => !v)}>VOL ≥1,5×</button><button className={`volume-toggle ${showVwapDeviation ? "active" : ""}`} title="Sinais DV de rejeição em desvios da VWAP diária" aria-pressed={showVwapDeviation} onClick={() => setShowVwapDeviation(value => !value)}>DV</button><button className={`volume-toggle ${showTrendSignals ? "active" : ""}`} title={interval === "5m" ? "Sinais TREND de tendência no perpétuo 5m" : "TREND disponível no perpétuo 5m"} aria-pressed={showTrendSignals} disabled={interval !== "5m"} onClick={() => setShowTrendSignals(value => !value)}>TREND</button><button className={`volume-toggle ${riskRewardMode ? "active" : ""}`} title="Marque entrada e stop; os alvos de 1R e 2R são projetados automaticamente" aria-pressed={riskRewardMode} onClick={() => { setRiskRewardLevels({ entry: null, stop: null }); setRiskRewardMode(value => !value); }}>R:R</button>{riskRewardHasLevels && <button className="volume-toggle" title="Limpar desenho de risco e ganho" onClick={() => { setRiskRewardLevels({ entry: null, stop: null }); setRiskRewardMode(false); }}>LIMPAR R:R</button>}{riskRewardGuide && <span className={`risk-reward-guide ${riskRewardMode ? "drawing" : riskRewardValid ? "valid" : riskRewardHasLevels ? "invalid" : ""}`} aria-live="polite">{riskRewardGuide}</span>}<span style={{ marginLeft: "auto" }} className="subtle"><Crosshair size={12}/></span></div>
           <div className="chart-overlay-strip"><div className="chart-overlay-legend">{showAnchoredVwaps && <><span><i style={{ background: monochromeChart ? "rgba(255,255,255,0.92)" : "#f0bd61" }}/>VWAP D</span><span><i style={{ background: monochromeChart ? "rgba(205,205,205,0.78)" : "#4d9bff" }}/>VWAP S</span><span><i style={{ background: monochromeChart ? "rgba(155,155,155,0.68)" : "#bd82ff" }}/>VWAP M</span></>}{showPreviousLevels && <><span><i style={{ background: monochromeChart ? "linear-gradient(90deg,rgba(255,255,255,0.76) 50%,rgba(220,220,220,0.68) 50%)" : "linear-gradient(90deg,#ff667c 50%,#44d49a 50%)" }}/>D−1 H/L</span><span><i style={{ background: monochromeChart ? "linear-gradient(90deg,rgba(185,185,185,0.66) 50%,rgba(160,160,160,0.6) 50%)" : "linear-gradient(90deg,#ff9a58 50%,#28d6c5 50%)" }}/>S−1 H/L</span><span><i style={{ background: monochromeChart ? "linear-gradient(90deg,rgba(130,130,130,0.58) 50%,rgba(110,110,110,0.52) 50%)" : "linear-gradient(90deg,#e86cff 50%,#7aa2ff 50%)" }}/>M−1 H/L</span></>}</div></div>
@@ -478,8 +497,10 @@ export default function Terminal() {
           <div className="stats"><div className="stat"><div className="statlabel">MÁX. 24H · PERP</div><div className="statvalue mono">{fmtPrice(current?.high24h)}</div></div><div className="stat"><div className="statlabel">MÍN. 24H · PERP</div><div className="statvalue mono">{fmtPrice(current?.low24h)}</div></div><div className="stat"><div className="statlabel">VOLUME 24H · {nameOf(symbol)}</div><div className="statvalue mono">{fmtCompact(current?.volume24h)}</div></div><div className="stat"><div className="statlabel">PREÇO PERP</div><div className="statvalue mono">{fmtPrice(current?.price)}</div></div></div>
         </section>
 
-      <div className="perpetual-secondary-grid" aria-label="Gráficos auxiliares">
-        {miniSymbols.map((miniSymbol, index) => <PerpetualMiniChart key={index} symbol={miniSymbol} onSymbolChange={next => setMiniSymbols(current => current.map((value, itemIndex) => itemIndex === index ? next : value))} snapshot={markets[miniSymbol]} visibility={miniChartVisibility} signalParams={miniSignalParams} seriesStyle={mainChartStyle}/>) }
+      {chartPreset !== "single" && <div className="perpetual-secondary-grid" aria-label="Gráficos auxiliares">
+        {miniSymbols.slice(0, chartPreset === "dual" ? 1 : chartPreset === "six" ? 5 : 2).map((miniSymbol, index) => <PerpetualMiniChart key={index} symbol={miniSymbol} onSymbolChange={next => setMiniSymbols(current => current.map((value, itemIndex) => itemIndex === index ? next : value))} snapshot={markets[miniSymbol]} visibility={miniChartVisibility} signalParams={miniSignalParams} seriesStyle={mainChartStyle}/>) }
+      </div>
+      }
       </div>
 
       <section className="panel" id="data">
