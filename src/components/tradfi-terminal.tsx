@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
-import { ArrowLeft, LogOut, Search, Wifi } from "lucide-react";
+import { ArrowLeft, Search, Wifi } from "lucide-react";
 import MarketChart from "@/components/market-chart";
 import { fmtCompact, fmtPrice, fmtTime, getJson, getMarketWsBase, getMarketWsToken, type BreakoutSignalData, type Candle, type ChartOverlays, type ReversalSignalData, type Trade, type TrendSignalData, type VolatilityZones, type VwapDeviationSignalData } from "@/lib/market";
 
@@ -357,7 +357,7 @@ export default function TradfiTerminal() {
       <Link href="/" className="tradfi-back" aria-label="Voltar ao Terminal Spot"><ArrowLeft size={15}/></Link>
       <div className="brand"><div className="logo">N</div><div><strong>NEXUS</strong><small>MARKET INTELLIGENCE</small></div></div>
       <nav className="nav"><Link href="/">Cripto Spot</Link><a className="active" aria-current="page" href="/tradfi">Índices & Forex</a><Link href="/macro">Macro Quant</Link></nav>
-      <div className="topright"><div className="live"><span className={`dot ${snapshot ? "" : "tradfi-offline"}`}/>{snapshot ? `${isHyperliquidInstrument(selected?.category) ? "HYPERLIQUID HIP-3" : "BINGX PERP"} · AO VIVO` : "CONECTANDO FEED"}</div><button className="iconbtn" title="Sair" aria-label="Sair" onClick={() => { window.location.href = "/api/auth/logout"; }}><LogOut size={16}/></button></div>
+      <div className="topright"><div className="live"><span className={`dot ${snapshot ? "" : "tradfi-offline"}`}/>{snapshot ? `${isHyperliquidInstrument(selected?.category) ? "HYPERLIQUID HIP-3" : "BINGX PERP"} · AO VIVO` : "CONECTANDO FEED"}</div></div>
     </header>
     <div className="wrap tradfi-wrap">
       <div className="heading"><div><div className="eyebrow">BINGX + HYPERLIQUID · MERCADOS TRADFI</div><h1>Índices, Forex, Commodities & Stocks</h1></div><div className="headmeta"><span className="badge">PERPÉTUOS MARGEM USDT</span><span className="badge">CONTRATOS PÚBLICOS</span></div></div>

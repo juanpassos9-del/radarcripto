@@ -25,6 +25,8 @@ services:
         value: https://nexus-terminal-api.onrender.com
       - key: NEXT_PUBLIC_MARKET_MODE
         value: perpetual
+      - key: NEXUS_PUBLIC_MODE
+        value: "true"
       - key: AUTH_SECRET
         generateValue: true
       - key: BETA_MAX_USERS

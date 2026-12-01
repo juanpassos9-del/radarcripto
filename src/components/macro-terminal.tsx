@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { Activity, ArrowLeft, ArrowUpRight, Bell, BellRing, Database, Gauge, LogOut, Radio, Waves } from "lucide-react";
+import { Activity, ArrowLeft, ArrowUpRight, Bell, BellRing, Database, Gauge, Radio, Waves } from "lucide-react";
 import { fmtCompact, fmtPrice, fmtTime, getJson, getMarketWsBase, getMarketWsToken } from "@/lib/market";
 
 type MacroAsset = {
@@ -493,7 +493,7 @@ export default function MacroTerminal() {
       <Link href="/tradfi" className="tradfi-back" aria-label="Voltar a Índices e Forex"><ArrowLeft size={15}/></Link>
       <div className="brand"><div className="logo">N</div><div><strong>NEXUS</strong><small>MACRO INTELLIGENCE</small></div></div>
       <nav className="nav"><Link href="/">Cripto Spot</Link><Link href="/tradfi">Índices & Forex</Link><a className="active" aria-current="page" href="/macro">Macro Quant</a></nav>
-      <div className="topright"><div className="live"><span className={`dot ${connected ? "" : "tradfi-offline"}`}/>{connected ? "MACRO · STREAM API AO VIVO" : "RECONECTANDO API"}</div><button className="iconbtn" title="Sair" aria-label="Sair" onClick={() => { window.location.href = "/api/auth/logout"; }}><LogOut size={16}/></button></div>
+      <div className="topright"><div className="live"><span className={`dot ${connected ? "" : "tradfi-offline"}`}/>{connected ? "MACRO · STREAM API AO VIVO" : "RECONECTANDO API"}</div></div>
     </header>
     <div className="wrap macro-wrap">
       <div className="macro-heading"><div><div className="eyebrow">NEXUS · REGIME & FLUXO MACRO</div><h1>Macro Quant <span>01</span></h1><p>Leitura quantitativa de moedas, índices, commodities, juros e ETFs sintéticos.</p></div><div className="macro-clock"><Radio size={13}/><span>{snapshot ? `ATUALIZADO ${fmtTime(snapshot.asOf)}` : error ? "API INDISPONÍVEL" : "INICIANDO FEED"}</span><i className={connected ? "on" : ""}/></div></div>
