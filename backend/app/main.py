@@ -20,7 +20,7 @@ from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from .schemas import Candle, MarketSnapshot, Trade
+from .schemas import Candle, MarketSnapshot
 from .flow_store import FlowStore
 from .reversal_engine import build_reversal_signals
 from .breakout_engine import build_breakout_signals
@@ -92,7 +92,6 @@ SPOT_WS = os.getenv("BINANCE_SPOT_WS_URL", "wss://data-stream.binance.vision/str
 BINGX_PERP_API = "https://open-api.bingx.com"
 HYPERLIQUID_INFO_API = "https://api.hyperliquid.xyz"
 HYPERLIQUID_WS_URL = "wss://api.hyperliquid.xyz/ws"
-MAX_GAP_BACKFILL_TRADES = max(0, int(os.getenv("FLOW_GAP_RECOVERY_MAX_TRADES", "5000")))
 MAX_EXTERNAL_SYMBOLS = 5
 SYMBOLS = [
     "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT",
@@ -188,24 +187,12 @@ class MarketService:
         self.tradfi_macro_subscribers: set[WebSocket] = set()
         self.tradfi_candle_subscribers: dict[tuple[str, str], set[WebSocket]] = {}
         self.tradfi_candle_tasks: dict[tuple[str, str], asyncio.Task[Any]] = {}
-        self.samples: dict[tuple[str, str], deque[Trade]] = {}
-        self.external_trades: dict[str, deque[Trade]] = {}
-        self.external_trade_status: dict[tuple[str, str], dict[str, Any]] = {}
-        self.external_trade_ids: dict[tuple[str, str], tuple[deque[str], set[str]]] = {}
-        self.external_tasks: dict[tuple[str, str], asyncio.Task[Any]] = {}
-        self.external_symbol_access: dict[str, int] = {}
         self.context_cache: dict[str, Any] | None = None
         self.context_cache_expires = 0.0
         self.context_lock = asyncio.Lock()
-        self.gap_recovery_locks = {symbol: asyncio.Lock() for symbol in SYMBOLS}
-        self.recovery_tasks: set[asyncio.Task[Any]] = set()
         self.flow_store: FlowStore | None = None
         self.active_market_sessions = 0
         self.market_sessions_lock = asyncio.Lock()
-        self.flow_quality: dict[str, dict[str, Any]] = {
-            symbol: {"status": "starting", "connected": False, "sessionStartedAt": int(time.time() * 1000), "connectedAt": None, "lastEventTime": None, "lastReceivedAt": None, "lastLatencyMs": None, "events": 0, "reconnects": 0, "possibleIdGaps": 0, "backfillRowsFetched": 0, "backfillRowsQueued": 0, "backfillSkippedIds": 0, "backfillFailures": 0, "lastBackfillAt": None, "lastTradeId": None, "lastDisconnectAt": None}
-            for symbol in SYMBOLS
-        }
 
     def apply_macro_persistence(self, snapshot: dict[str, Any], now_ms: int) -> dict[str, Any]:
         bucket = now_ms // 60_000
@@ -753,112 +740,6 @@ class MarketService:
             self.active_market_sessions = max(0, self.active_market_sessions - 1)
             return self.active_market_sessions
 
-    async def collect_all_trades(self) -> None:
-        streams = [f"{symbol.lower()}@aggTrade" for symbol in SYMBOLS]
-        url = f"{SPOT_WS}?streams={'/'.join(streams)}"
-        reconnect_delay = 1.0
-        while True:
-            try:
-                async with websockets.connect(url, ping_interval=20, ping_timeout=20, open_timeout=12, close_timeout=5, max_size=2**20, max_queue=4096) as socket:
-                    connected_at = int(time.time() * 1000)
-                    connected_since = time.monotonic()
-                    for state in self.flow_quality.values():
-                        if state["connectedAt"] is not None:
-                            state["reconnects"] += 1
-                        state.update(status="live", connected=True, connectedAt=connected_at)
-                    async for raw in socket:
-                        message = json.loads(raw)
-                        data = message.get("data", message)
-                        symbol = str(data.get("s", "")).upper()
-                        if symbol not in self.flow_quality:
-                            continue
-                        received = int(time.time() * 1000)
-                        trade = Trade(id=int(data["a"]), time=int(data["T"]), price=float(data["p"]), quantity=float(data["q"]), side="sell" if data["m"] else "buy")
-                        state = self.flow_quality[symbol]
-                        previous_id = state["lastTradeId"]
-                        if previous_id is not None and trade.id > previous_id + 1:
-                            first_missing, last_missing = previous_id + 1, trade.id - 1
-                            gap_size = last_missing - first_missing + 1
-                            state["possibleIdGaps"] += gap_size
-                            if self.flow_store and MAX_GAP_BACKFILL_TRADES:
-                                recovery = asyncio.create_task(self.recover_trade_gap(symbol, first_missing, last_missing))
-                                self.recovery_tasks.add(recovery)
-                                recovery.add_done_callback(self.recovery_tasks.discard)
-                            elif gap_size:
-                                state["backfillSkippedIds"] += gap_size
-                        state.update(lastTradeId=trade.id, lastEventTime=trade.time, lastReceivedAt=received, lastLatencyMs=max(0, received-trade.time), events=state["events"] + 1, status="live", connected=True)
-                        sample = self.samples.setdefault(("spot", symbol), deque(maxlen=5000))
-                        if not sample or sample[-1].id != trade.id:
-                            sample.append(trade)
-                        if self.flow_store:
-                            self.flow_store.enqueue(symbol, trade, received)
-                disconnected_at = int(time.time() * 1000)
-                for state in self.flow_quality.values():
-                    state.update(status="reconnecting", connected=False, lastDisconnectAt=disconnected_at)
-                reconnect_delay = 1.0 if time.monotonic() - connected_since >= 20 else min(reconnect_delay * 2, 30.0)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                disconnected_at = int(time.time() * 1000)
-                log.exception("aggregate trade collector disconnected")
-                for state in self.flow_quality.values():
-                    state.update(status="reconnecting", connected=False, lastDisconnectAt=disconnected_at)
-                reconnect_delay = min(reconnect_delay * 2, 30.0)
-            await asyncio.sleep(reconnect_delay)
-
-    async def recover_trade_gap(self, symbol: str, first_id: int, last_id: int) -> None:
-        """Fill a bounded slice of a Binance aggTrade ID gap from its public REST API."""
-        state = self.flow_quality[symbol]
-        async with self.gap_recovery_locks[symbol]:
-            if not self.flow_store or MAX_GAP_BACKFILL_TRADES <= 0:
-                return
-            requested_count = last_id - first_id + 1
-            start_id = max(first_id, last_id - MAX_GAP_BACKFILL_TRADES + 1)
-            state["backfillSkippedIds"] += max(0, start_id - first_id)
-            cursor_id = start_id
-            received_at = int(time.time() * 1000)
-            try:
-                while cursor_id <= last_id:
-                    page_limit = min(1000, last_id - cursor_id + 1)
-                    rows = await self.request(SPOT_DATA, "/api/v3/aggTrades", {
-                        "symbol": symbol, "fromId": cursor_id, "limit": page_limit,
-                    })
-                    if not rows:
-                        break
-                    page_ids: list[int] = []
-                    for row in rows:
-                        trade_id = int(row["a"])
-                        if trade_id < cursor_id:
-                            continue
-                        if trade_id > last_id:
-                            break
-                        expected_id = (max(page_ids) + 1) if page_ids else cursor_id
-                        if trade_id > expected_id:
-                            state["backfillSkippedIds"] += trade_id - expected_id
-                        recovered = Trade(
-                            id=trade_id, time=int(row["T"]), price=float(row["p"]),
-                            quantity=float(row["q"]), side="sell" if row["m"] else "buy",
-                        )
-                        page_ids.append(trade_id)
-                        state["backfillRowsFetched"] += 1
-                        if self.flow_store.enqueue(symbol, recovered, received_at):
-                            state["backfillRowsQueued"] += 1
-                    if not page_ids:
-                        break
-                    next_id = max(page_ids) + 1
-                    if next_id <= cursor_id:
-                        break
-                    cursor_id = next_id
-                    state["lastBackfillAt"] = int(time.time() * 1000)
-                if cursor_id <= last_id:
-                    state["backfillSkippedIds"] += last_id - cursor_id + 1
-                    log.warning("Binance trade gap was only partially recovered", extra={"symbol": symbol, "requested": requested_count, "fetched": state["backfillRowsFetched"]})
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                state["backfillFailures"] += 1
-                log.exception("Binance trade gap recovery failed", extra={"symbol": symbol, "from_id": cursor_id, "to_id": last_id})
-
     async def request(self, base: str, path: str, params: dict[str, Any] | None = None) -> Any:
         ttl = self._request_cache_ttl(base, path, params or {})
         if ttl <= 0:
@@ -1271,219 +1152,10 @@ class MarketService:
             if self.market_stream_tasks.get(key) is current_task:
                 self.market_stream_tasks.pop(key, None)
 
-    def ensure_external_collectors(self, symbol: str) -> None:
-        # Keep a small LRU of requested symbols to bound public sockets on free hosting.
-        self.external_symbol_access[symbol] = int(time.time() * 1000)
-        active_symbols = {active_symbol for (active_symbol, _), task in self.external_tasks.items() if not task.done()}
-        active_symbols.add(symbol)
-        while len(active_symbols) > MAX_EXTERNAL_SYMBOLS:
-            candidates = active_symbols - {symbol}
-            if not candidates:
-                break
-            evicted = min(candidates, key=lambda item: self.external_symbol_access.get(item, 0))
-            for (active_symbol, venue), task in list(self.external_tasks.items()):
-                if active_symbol == evicted and not task.done():
-                    task.cancel()
-            active_symbols.discard(evicted)
-        for venue in ("Kraken", "Coinbase", "BingX", "OKX"):
-            key = (symbol, venue)
-            task = self.external_tasks.get(key)
-            if task is None or task.done():
-                self.external_tasks[key] = asyncio.create_task(self.external_collector(symbol, venue))
-
-    @staticmethod
-    def external_pair(symbol: str, venue: str) -> str:
-        base = symbol.removesuffix("USDT")
-        if venue == "Kraken":
-            return f"{base}/USD"
-        if venue == "BingX":
-            return f"{base}-USDT"
-        if venue == "OKX":
-            return f"{base}-USDT"
-        return f"{base}-USD"
-
-    @staticmethod
-    def exchange_time(value: Any) -> int:
-        if isinstance(value, (int, float)):
-            return int(value if value > 10_000_000_000 else value * 1000)
-        return int(datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp() * 1000)
-
-    async def external_collector(self, symbol: str, venue: str) -> None:
-        pair = self.external_pair(symbol, venue)
-        key = (symbol, venue)
-        trade_state = self.external_trade_status.setdefault(key, {"status": "connecting", "connected": False, "lastMessageAt": None, "lastTradeAt": None, "reconnects": 0, "error": None})
-        trades = self.external_trades.setdefault(symbol, deque(maxlen=5000))
-        seen_queue, seen_ids = self.external_trade_ids.setdefault(key, (deque(maxlen=10_000), set()))
-        url = {
-            "Kraken": "wss://ws.kraken.com/v2",
-            "Coinbase": "wss://advanced-trade-ws.coinbase.com",
-            "BingX": "wss://open-api-ws.bingx.com/market",
-            "OKX": "wss://ws.okx.com/ws/v5/public",
-        }[venue]
-        reconnect_delay = 1.0
-        while True:
-            try:
-                trade_state.update(status="connecting", connected=False, error=None)
-                async with websockets.connect(url, ping_interval=20, ping_timeout=20, open_timeout=12, close_timeout=5, max_size=8 * 2**20, max_queue=2048) as socket:
-                    if trade_state.get("lastMessageAt") is not None:
-                        trade_state["reconnects"] += 1
-                    connected_since = time.monotonic()
-                    if venue == "Kraken":
-                        await socket.send(json.dumps({"method": "subscribe", "params": {"channel": "trade", "symbol": [pair], "snapshot": True}}))
-                    elif venue == "Coinbase":
-                        # Coinbase heartbeats keep otherwise quiet subscriptions alive and
-                        # let us distinguish a healthy idle feed from a dead socket.
-                        for channel in ("market_trades", "heartbeats"):
-                            await socket.send(json.dumps({"type": "subscribe", "product_ids": [pair], "channel": channel}))
-                    elif venue == "BingX":
-                        for channel in (f"{pair}@trade",):
-                            await socket.send(json.dumps({"id": f"nexus-{int(time.time() * 1000)}", "reqType": "sub", "dataType": channel}))
-                    else:
-                        await socket.send(json.dumps({"op": "subscribe", "args": [
-                            {"channel": "trades", "instId": pair},
-                        ]}))
-                    async for raw in socket:
-                        if venue == "BingX":
-                            try:
-                                text = gzip.decompress(raw).decode("utf-8") if isinstance(raw, bytes) else raw
-                            except (OSError, EOFError):
-                                text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
-                            if "ping" in text.lower():
-                                await socket.send("Pong")
-                                continue
-                            message = json.loads(text)
-                        else:
-                            if raw in ("ping", b"ping"):
-                                await socket.send("pong")
-                                continue
-                            message = json.loads(raw)
-                        received = int(time.time() * 1000)
-                        trade_state["lastMessageAt"] = received
-                        if venue == "BingX":
-                            data_type = str(message.get("dataType", ""))
-                            payload = message.get("data", {})
-                            if message.get("code") not in (None, 0, "0"):
-                                error = str(message.get("msg", message.get("message", "subscription rejected")))
-                                trade_state.update(status="unavailable", connected=False, error=error)
-                                continue
-                            if "@trade" in data_type:
-                                rows = payload if isinstance(payload, list) else [payload]
-                                for row in rows:
-                                    stamp = self.exchange_time(row.get("T", row.get("E", received)))
-                                    trade_id = str(row.get("t", f"{stamp}:{row.get('p')}:{row.get('q')}"))
-                                    if trade_id in seen_ids:
-                                        continue
-                                    if len(seen_queue) == seen_queue.maxlen:
-                                        seen_ids.discard(seen_queue[0])
-                                    seen_queue.append(trade_id)
-                                    seen_ids.add(trade_id)
-                                    trades.append(Trade(id=trade_id, time=stamp, price=float(row["p"]), quantity=float(row["q"]), side="sell" if row.get("m") else "buy", source=venue))
-                                    trade_state.update(status="live", connected=True, lastTradeAt=received, error=None)
-                        elif venue == "OKX":
-                            if message.get("event") == "error":
-                                error = str(message.get("msg", "subscription rejected"))
-                                trade_state.update(status="unavailable", connected=False, error=error)
-                                continue
-                            if message.get("event") == "subscribe" and message.get("arg", {}).get("channel") == "trades":
-                                trade_state.update(status="live", connected=True, error=None)
-                                continue
-                            channel = message.get("arg", {}).get("channel")
-                            for row in message.get("data", []):
-                                if channel == "trades":
-                                    stamp = self.exchange_time(row.get("ts", received))
-                                    trade_id = str(row.get("tradeId", f"{stamp}:{row.get('px')}:{row.get('sz')}:{row.get('side')}"))
-                                    if trade_id in seen_ids:
-                                        continue
-                                    if len(seen_queue) == seen_queue.maxlen:
-                                        seen_ids.discard(seen_queue[0])
-                                    seen_queue.append(trade_id)
-                                    seen_ids.add(trade_id)
-                                    trades.append(Trade(id=trade_id, time=stamp, price=float(row["px"]), quantity=float(row["sz"]), side=row["side"], source=venue))
-                                    trade_state.update(status="live", connected=True, lastTradeAt=received, error=None)
-                        elif venue == "Kraken":
-                            channel, rows, message_type = message.get("channel"), message.get("data", []), message.get("type")
-                            if message.get("success") is False:
-                                error = str(message.get("error", "subscription rejected"))
-                                trade_state.update(status="unavailable", connected=False, error=error)
-                                log.info("Kraken spot subscription rejected", extra={"symbol": symbol, "error": error})
-                                continue
-                            if message.get("method") == "subscribe" and message.get("success") is True:
-                                result_channel = message.get("result", {}).get("channel")
-                                if result_channel == "trade":
-                                    trade_state.update(status="live", connected=True, error=None)
-                                continue
-                            if channel == "heartbeat":
-                                # A socket heartbeat proves transport health, not that
-                                # the requested product's trade subscription was accepted.
-                                continue
-                            for row in rows:
-                                if channel == "trade":
-                                    stamp = self.exchange_time(row["timestamp"])
-                                    trade_id = str(row.get("trade_id", f"{stamp}:{row['price']}:{row['qty']}:{row['side']}"))
-                                    if trade_id in seen_ids:
-                                        continue
-                                    if len(seen_queue) == seen_queue.maxlen:
-                                        seen_ids.discard(seen_queue[0])
-                                    seen_queue.append(trade_id)
-                                    seen_ids.add(trade_id)
-                                    trades.append(Trade(id=trade_id, time=stamp, price=float(row["price"]), quantity=float(row["qty"]), side=row["side"], source=venue))
-                                    trade_state.update(status="live", connected=True, lastTradeAt=received)
-                        else:
-                            if message.get("type") == "error":
-                                error = str(message.get("message", "subscription rejected"))
-                                trade_state.update(status="unavailable", connected=False, error=error)
-                                log.info("Coinbase pair/channel unavailable", extra={"symbol": symbol, "error": message.get("message")})
-                                continue
-                            channel = message.get("channel")
-                            if channel == "subscriptions":
-                                subscriptions = message.get("events", [])
-                                active = {
-                                    channel_name
-                                    for event in subscriptions
-                                    for channel_name, products in event.get("subscriptions", {}).items()
-                                    if pair in products
-                                }
-                                if "market_trades" in active:
-                                    trade_state.update(status="live", connected=True, error=None)
-                                continue
-                            if channel == "heartbeats":
-                                # Keep the market-trade subscription status independent
-                                # from the socket heartbeat channel.
-                                continue
-                            for event in message.get("events", []):
-                                if channel == "market_trades":
-                                    for row in event.get("trades", []):
-                                        if row.get("product_id") != pair:
-                                            continue
-                                        stamp = self.exchange_time(row.get("time", received))
-                                        maker_side = row.get("side", "BUY").lower()
-                                        trade_id = str(row.get("trade_id", f"{stamp}:{row['price']}:{row['size']}:{maker_side}"))
-                                        if trade_id in seen_ids:
-                                            continue
-                                        if len(seen_queue) == seen_queue.maxlen:
-                                            seen_ids.discard(seen_queue[0])
-                                        seen_queue.append(trade_id)
-                                        seen_ids.add(trade_id)
-                                        # Advanced Trade reports the maker side; invert it to
-                                        # keep the terminal's side field as aggressor direction.
-                                        trades.append(Trade(id=trade_id, time=stamp, price=float(row["price"]), quantity=float(row["size"]), side="sell" if maker_side == "buy" else "buy", source=venue))
-                                        trade_state.update(status="live", connected=True, lastTradeAt=received)
-                trade_state.update(status="reconnecting", connected=False)
-                reconnect_delay = 1.0 if time.monotonic() - connected_since >= 20 else min(reconnect_delay * 2, 30.0)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                state["status"] = "unavailable" if not state["receivedAt"] else "reconnecting"
-                trade_state.update(status="reconnecting", connected=False, error="connection interrupted")
-                log.exception("external spot stream disconnected", extra={"symbol": symbol, "venue": venue})
-                reconnect_delay = min(reconnect_delay * 2, 30.0)
-            await asyncio.sleep(reconnect_delay)
-
     async def event_stream(self, market: str, symbol: str, interval: str):
         if market == "perpetual":
             coin = hyperliquid_coin(symbol)
             subscriptions = [
-                {"type": "trades", "coin": coin},
                 {"type": "candle", "coin": coin, "interval": interval},
                 {"type": "allMids"},
             ]
@@ -1496,17 +1168,7 @@ class MarketService:
                             message = json.loads(raw)
                             channel, data = message.get("channel"), message.get("data", {})
                             received = int(time.time() * 1000)
-                            if channel == "trades":
-                                rows = data if isinstance(data, list) else []
-                                for row in rows:
-                                    trade = Trade(
-                                        id=f"{row.get('time', 0)}:{row.get('tid', '')}", time=int(row["time"]),
-                                        price=float(row["px"]), quantity=float(row["sz"]),
-                                        side="buy" if str(row.get("side", "")).upper() == "B" else "sell",
-                                        source="Hyperliquid",
-                                    )
-                                    yield {"type": "trade", "data": [trade.id, trade.time, trade.price, trade.quantity, trade.side]}
-                            elif channel == "candle" and isinstance(data, dict) and data.get("s") == coin:
+                            if channel == "candle" and isinstance(data, dict) and data.get("s") == coin:
                                 opened, closed = int(data["t"]), int(data.get("T", data["t"]))
                                 candle = Candle(
                                     time=opened // 1000, open=float(data["o"]), high=float(data["h"]),
@@ -1529,7 +1191,7 @@ class MarketService:
                     await asyncio.sleep(1)
             return
         endpoint = SPOT_WS
-        streams = [f"{symbol.lower()}@aggTrade", f"{symbol.lower()}@kline_{interval}", f"{symbol.lower()}@ticker"]
+        streams = [f"{symbol.lower()}@kline_{interval}", f"{symbol.lower()}@ticker"]
         url = f"{endpoint}?streams={'/'.join(streams)}"
         while True:
             try:
@@ -1539,10 +1201,7 @@ class MarketService:
                         data = msg.get("data", msg)
                         stream = msg.get("stream", "")
                         received = int(time.time() * 1000)
-                        if "aggTrade" in stream or "aggTrade" in data:
-                            trade = Trade(id=int(data["a"]), time=int(data["T"]), price=float(data["p"]), quantity=float(data["q"]), side="sell" if data["m"] else "buy")
-                            yield {"type": "trade", "data": trade.model_dump()}
-                        elif "kline" in stream or "kline" in data:
+                        if "kline" in stream or "kline" in data:
                             row = data["k"]
                             candle = Candle(time=int(row["t"] // 1000), open=float(row["o"]), high=float(row["h"]), low=float(row["l"]), close=float(row["c"]), volume=float(row["v"]))
                             yield {"type": "candle", "data": candle.model_dump(), "closed": bool(row.get("x", False))}
@@ -1574,27 +1233,11 @@ async def lifespan(_: FastAPI):
         )
         service.flow_store.use_sqlite_fallback()
         await asyncio.to_thread(service.flow_store.initialize)
-    writer_task = asyncio.create_task(service.flow_store.writer())
-    collector_task = asyncio.create_task(service.collect_all_trades())
     yield
-    collector_task.cancel()
     market_tasks = list(service.market_stream_tasks.values())
     for task in market_tasks:
         task.cancel()
     await asyncio.gather(*market_tasks, return_exceptions=True)
-    for task in service.external_tasks.values():
-        task.cancel()
-    await asyncio.gather(*service.external_tasks.values(), return_exceptions=True)
-    recovery_tasks = list(service.recovery_tasks)
-    for task in recovery_tasks:
-        task.cancel()
-    await asyncio.gather(*recovery_tasks, return_exceptions=True)
-    try:
-        await asyncio.wait_for(service.flow_store.queue.join(), timeout=5)
-    except asyncio.TimeoutError:
-        log.warning("flow store shutdown timed out with queued trades", extra={"queued": service.flow_store.queue.qsize()})
-    writer_task.cancel()
-    await asyncio.gather(collector_task, writer_task, return_exceptions=True)
     if service.flow_store:
         await asyncio.to_thread(service.flow_store.close)
     await service.close()
@@ -2215,92 +1858,20 @@ async def tradfi_market(symbol: str = Query(...)):
     try:
         if stock or hyperliquid_rate and hyperliquid_rate.get("category") == "rates":
             asset = stock or hyperliquid_rate
-            trades = await service.request(HYPERLIQUID_INFO_API, "trades", {"coin": asset["coin"], "limit": 30})
             live_quote = service.tradfi_prices.get(symbol, {})
             price = float(live_quote.get("price") or (stock or {}).get("price") or 0)
             reference = TRADFI_DAILY_CLOSES.get(symbol, {})
             previous = float(reference.get("close") or (stock or {}).get("previousClose") or 0)
             change = ((price / previous) - 1) * 100 if price > 0 and previous > 0 else 0
-            normalized_trades = [{
-                "id": str(row.get("a", row.get("T", index))), "time": int(row.get("T", 0)),
-                "price": float(row["p"]), "quantity": float(row.get("q", 0)),
-                "side": "sell" if row.get("m") else "buy", "source": "Hyperliquid HIP-3",
-            } for index, row in enumerate(trades or [])]
             dex = "xyz" if stock else "para"
             return {"symbol": symbol, "source": f"Hyperliquid HIP-3 · DEX {dex}", "receivedAt": int(time.time() * 1000),
                 "ticker": {"price": price, "change24h": change, "high24h": None, "low24h": None,
-                           "quoteVolume24h": float(live_quote.get("quoteVolume24h", (stock or {}).get("quoteVolume24h", 0)) or 0), "eventTime": int(live_quote.get("eventTime", time.time() * 1000))},
-                "trades": normalized_trades}
-        ticker, trades = await asyncio.gather(
-            bingx_tradfi_request("/openApi/swap/v2/quote/ticker", {"symbol": symbol}, 3),
-            bingx_tradfi_request("/openApi/swap/v2/quote/trades", {"symbol": symbol, "limit": 30}, 2),
-        )
-        normalized_trades = [{"id": str(row.get("fillId", row.get("ts", row.get("time", index)))), "time": int(row.get("time", row.get("ts", 0))), "price": float(row["price"]), "quantity": float(row.get("qty", 0)), "side": "sell" if row.get("isBuyerMaker") else "buy", "source": "BingX Perpétuo"} for index, row in enumerate(trades or [])]
-        return {"symbol": symbol, "source": "BingX USDT-M Perpetual", "receivedAt": int(time.time() * 1000), "ticker": {"price": float(ticker["lastPrice"]), "change24h": float(ticker.get("priceChangePercent", 0)), "high24h": float(ticker.get("highPrice", 0)), "low24h": float(ticker.get("lowPrice", 0)), "quoteVolume24h": float(ticker.get("quoteVolume", 0)), "eventTime": int(ticker.get("closeTime", 0))}, "trades": normalized_trades}
+                           "quoteVolume24h": float(live_quote.get("quoteVolume24h", (stock or {}).get("quoteVolume24h", 0)) or 0), "eventTime": int(live_quote.get("eventTime", time.time() * 1000))}}
+        ticker = await bingx_tradfi_request("/openApi/swap/v2/quote/ticker", {"symbol": symbol}, 3)
+        return {"symbol": symbol, "source": "BingX USDT-M Perpetual", "receivedAt": int(time.time() * 1000), "ticker": {"price": float(ticker["lastPrice"]), "change24h": float(ticker.get("priceChangePercent", 0)), "high24h": float(ticker.get("highPrice", 0)), "low24h": float(ticker.get("lowPrice", 0)), "quoteVolume24h": float(ticker.get("quoteVolume", 0)), "eventTime": int(ticker.get("closeTime", 0))}}
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as error:
         log.warning("TradFi market data unavailable", extra={"symbol": symbol, "error": str(error)})
         raise HTTPException(502, "Dados ao vivo indisponíveis. O contrato pode estar fora da sessão.") from error
-
-@app.get("/api/scanner-flow")
-async def scanner_flow():
-    """Observed Binance notional flow for the 25 supported Spot assets."""
-    async def build() -> dict[str, Any]:
-        store = service.flow_store
-        now_ms = int(time.time() * 1000)
-        bucket_ms = 15 * 60_000
-        current_bucket = (now_ms // bucket_ms) * bucket_ms
-        if store is None:
-            raise HTTPException(503, "Flow storage is not ready")
-        # One shared query supplies both the existing 15m pace and longer
-        # observed-flow context to every scanner client.
-        grouped = await asyncio.to_thread(store.scanner_flow, current_bucket - 16 * bucket_ms, now_ms)
-        assets: dict[str, dict[str, Any]] = {}
-        elapsed = max(0, now_ms - current_bucket)
-        for symbol in SYMBOLS:
-            buckets = {int(item["time"]): item for item in grouped.get(symbol, [])}
-            current = buckets.get(current_bucket)
-            current_notional = current["buyNotional"] + current["sellNotional"] if current else None
-            cvd_notional = current["buyNotional"] - current["sellNotional"] if current else None
-            previous = [buckets.get(current_bucket - index * bucket_ms) for index in (1, 2, 3)]
-            relative_flow = None
-            if elapsed >= 120_000 and current_notional is not None and all(item is not None for item in previous):
-                baseline = sum(item["buyNotional"] + item["sellNotional"] for item in previous if item is not None) / 3
-                expected = baseline * min(1.0, elapsed / bucket_ms)
-                if expected > 0:
-                    relative_flow = current_notional / expected
-            latest_bucket = max(buckets, default=None)
-            def window_flow(count: int) -> tuple[float | None, float | None, int]:
-                window = [buckets.get(current_bucket - index * bucket_ms) for index in range(count)]
-                observed = [item for item in window if item is not None]
-                if not observed:
-                    return None, None, 0
-                notional = sum(item["buyNotional"] + item["sellNotional"] for item in observed)
-                cvd = sum(item["buyNotional"] - item["sellNotional"] for item in observed)
-                return notional, cvd, len(observed)
-            notional_1h, cvd_1h, buckets_1h = window_flow(4)
-            notional_4h, cvd_4h, buckets_4h = window_flow(16)
-            assets[symbol] = {
-                "symbol": symbol,
-                "notional15m": current_notional,
-                "cvdNotional15m": cvd_notional,
-                "relativeFlow15m": relative_flow,
-                "observedBuckets": len(buckets),
-                "lastObservedBucket": latest_bucket,
-                "notional1h": notional_1h,
-                "cvdNotional1h": cvd_1h,
-                "observedBuckets1h": buckets_1h,
-                "notional4h": notional_4h,
-                "cvdNotional4h": cvd_4h,
-                "observedBuckets4h": buckets_4h,
-            }
-        return {
-            "assets": assets,
-            "bucketStartedAt": current_bucket,
-            "source": "Binance Spot aggTrades persistidos",
-            "receivedAt": now_ms,
-            "relativeFlowMethod": "Ritmo de 15m compara o bloco atual, ajustado pelo tempo decorrido, com os 3 anteriores. CVD de 1h e 4h soma compra menos venda observadas em aggTrades da Binance, somente em blocos com trades.",
-        }
-    return await service.cache_value("scanner-flow", 15, build)
 
 @app.get("/api/context")
 async def market_context():
@@ -2429,124 +2000,6 @@ async def chart_overlays(symbol: str = Query("BTCUSDT"), interval: str = Query("
         return {"symbol": symbol, "interval": interval, "timezone": "UTC", "vwap": series, "previous": previous, "source": overlay_source, "receivedAt": int(time.time() * 1000)}
     except httpx.HTTPError as error:
         raise HTTPException(502, f"Unable to load anchored VWAP and previous period levels: {error}") from error
-
-@app.get("/api/trades")
-async def trades(symbol: str = Query("BTCUSDT"), market: str = Query("spot"), limit: int = Query(24, ge=1, le=100)):
-    symbol, market = validate_symbol(symbol), validate_market(market)
-    if market == "perpetual":
-        base, path = service.base_and_path(market, "trades")
-        response = await service.request(base, path, {"symbol": symbol, "limit": limit})
-        rows = [Trade(id=row["a"], time=int(row["T"]), price=float(row["p"]), quantity=float(row["q"]), side="sell" if row["m"] else "buy", source="Hyperliquid") for row in response or []]
-        rows.sort(key=lambda trade: (trade.time, str(trade.id)), reverse=True)
-        latest = rows[0].time if rows else None
-        return {"trades": [trade.model_dump() for trade in rows[:limit]], "source": "Hyperliquid Perpetual · negociações públicas recentes", "sources": {"Hyperliquid": "live" if rows else "unavailable"}, "tradeHealth": {"Hyperliquid": {"status": "live" if rows else "unavailable", "lastTradeAt": latest}}, "receivedAt": int(time.time() * 1000), "coverage": "Negociações públicas observadas no contrato perpétuo Hyperliquid; lado agressor informado pela exchange. Não representa o fluxo global."}
-    service.ensure_external_collectors(symbol)
-    sample = service.samples.get((market, symbol), deque())
-    stored = await asyncio.to_thread(service.flow_store.recent, symbol, limit) if service.flow_store else []
-    if len(stored) >= limit:
-        binance_rows = stored
-    elif len(sample) >= limit:
-        binance_rows = list(sample)[-limit:]
-        binance_rows.reverse()
-    else:
-        base, path = service.base_and_path(market, "trades")
-        response = await service.request(base, path, {"symbol": symbol, "limit": limit})
-        fetched = [Trade(id=int(r["a"]), time=int(r["T"]), price=float(r["p"]), quantity=float(r["q"]), side="sell" if r["m"] else "buy") for r in response]
-        binance_rows = sorted({trade.id: trade for trade in [*stored, *list(sample), *fetched]}.values(), key=lambda trade: (trade.time, str(trade.id)), reverse=True)[:limit]
-        known = {trade.id for trade in sample}
-        for trade in reversed(binance_rows):
-            if trade.id not in known:
-                sample.append(trade)
-    external_rows = list(service.external_trades.get(symbol, []))
-    unique = {(trade.source, str(trade.id)): trade for trade in [*binance_rows, *external_rows]}
-    rows = sorted(unique.values(), key=lambda trade: (trade.time, str(trade.id)), reverse=True)[:limit]
-    binance_state = service.flow_quality[symbol]
-    binance_status = "live" if binance_state["connected"] else "reconnecting"
-    sources = {"Binance": binance_status}
-    trade_health = {"Binance": {"status": binance_status, "lastTradeAt": binance_state.get("lastReceivedAt")}}
-    venues = ("Kraken", "Coinbase", "BingX", "OKX")
-    for venue in venues:
-        health = service.external_trade_status.get((symbol, venue))
-        status = health["status"] if health else "connecting"
-        if health and health.get("connected") and health.get("lastMessageAt") and int(time.time() * 1000) - health["lastMessageAt"] > 30_000:
-            status = "stale"
-        sources[venue] = status
-        trade_health[venue] = {"status": status, "lastTradeAt": health.get("lastTradeAt") if health else None, "reconnects": health.get("reconnects", 0) if health else 0, "error": health.get("error") if health else None}
-    return {"trades": [trade.model_dump() for trade in rows], "source": "Binance + Kraken + Coinbase + BingX + OKX Spot", "sources": sources, "tradeHealth": trade_health, "receivedAt": int(time.time() * 1000), "coverage": "Negociações públicas observadas por exchange; não representa o mercado global. USD ≈ USDT."}
-
-@app.get("/api/flow-quality")
-async def flow_quality(symbol: str = Query("BTCUSDT")):
-    symbol = validate_symbol(symbol)
-    state = service.flow_quality[symbol].copy()
-    async def load_summary() -> dict[str, Any]:
-        if service.flow_store:
-            return await asyncio.to_thread(service.flow_store.summary, symbol)
-        return {"storedTrades": 0, "oldestTradeTime": None, "newestTradeTime": None}
-    summary = await service.cache_value(f"flow-summary:{symbol}", 15, load_summary)
-    store = service.flow_store
-    return {
-        "symbol": symbol,
-        **state,
-        **summary,
-        "queueDepth": store.queue.qsize() if store else 0,
-        "queueDropped": store.dropped if store else 0,
-        "persistedThisProcess": store.saved if store else 0,
-        "storage": store.storage if store else "unavailable",
-        "storagePath": str(store.path) if store and store.storage == "sqlite" else None,
-        "storageDurable": store.durable if store else False,
-        "rawRetentionHours": store.retention_hours if store else None,
-        "aggregateRetentionDays": store.aggregate_retention_days if store else None,
-        "source": "Binance Spot aggTrade combined stream",
-        "receivedAt": int(time.time() * 1000),
-    }
-
-@app.get("/api/flow-history")
-async def flow_history(
-    symbol: str = Query("BTCUSDT"),
-    interval: int = Query(5, ge=1, le=60),
-    start_ms: int | None = Query(None, ge=0),
-    end_ms: int | None = Query(None, ge=0),
-):
-    """Return compact, persisted flow bars built only from observed aggTrades."""
-    symbol = validate_symbol(symbol)
-    if interval not in {1, 5, 15, 30, 60}:
-        raise HTTPException(400, "Interval must be one of 1, 5, 15, 30 or 60 minutes")
-    store = service.flow_store
-    if store is None:
-        raise HTTPException(503, "Flow storage is not ready")
-    now_ms = int(time.time() * 1000)
-    end = end_ms if end_ms is not None else now_ms
-    start = start_ms if start_ms is not None else end - 6 * 60 * 60_000
-    if start >= end:
-        raise HTTPException(400, "start_ms must be before end_ms")
-    max_window = store.aggregate_retention_days * 86_400_000
-    if end - start > max_window:
-        raise HTTPException(400, f"Requested range exceeds aggregate retention ({store.aggregate_retention_days} days)")
-    if start < now_ms - max_window:
-        raise HTTPException(400, "Requested start is older than configured aggregate retention")
-    try:
-        bars = await asyncio.to_thread(store.flow_history, symbol, start, end, interval)
-    except Exception as error:
-        log.exception("flow history query failed", extra={"symbol": symbol})
-        raise HTTPException(503, "Persisted flow history is temporarily unavailable") from error
-    observed_start = max(start, bars[0]["time"] * 1000) if bars else None
-    expected_buckets = max(0, (end - observed_start + interval * 60_000 - 1) // (interval * 60_000)) if observed_start else 0
-    return {
-        "symbol": symbol,
-        "intervalMinutes": interval,
-        "bars": bars,
-        "source": "Observed Binance Spot aggTrades aggregated into UTC time buckets",
-        "coverage": {
-            "requestedStart": start,
-            "requestedEnd": end,
-            "observedStart": observed_start,
-            "observedBuckets": len(bars),
-            "expectedBucketsSinceObservedStart": expected_buckets,
-            "estimatedPercent": round(min(100, len(bars) / expected_buckets * 100), 2) if expected_buckets else None,
-            "interpretation": "Estimate based on non-empty buckets; quiet minutes and collector gaps cannot be distinguished.",
-        },
-        "receivedAt": now_ms,
-    }
 
 @app.get("/api/reversal-signals")
 async def reversal_signals(

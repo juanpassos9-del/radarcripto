@@ -2,15 +2,15 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Bell, BellRing, Plus, Trash2 } from "lucide-react";
-import { fmtCompact, fmtPrice, type MarketSnapshot, type ScannerFlowSnapshot } from "@/lib/market";
+import { fmtCompact, fmtPrice, type MarketSnapshot } from "@/lib/market";
 
-type Metric = "price" | "change24h" | "quoteVolume24h" | "relativeFlow15m" | "cvdNotional15m";
+type Metric = "price" | "change24h" | "quoteVolume24h";
 type Operator = "above" | "below";
 type Rule = { id: string; symbol: string; metric: Metric; operator: Operator; threshold: number; enabled: boolean; createdAt: number; lastTriggeredAt: number | null };
 const storageKey = "nexus-market-alert-rules-v1";
-const metricNames: Record<Metric, string> = { price: "Preço", change24h: "Variação 24h", quoteVolume24h: "Volume 24h", relativeFlow15m: "Ritmo de fluxo 15m", cvdNotional15m: "CVD nocional do bloco" };
+const metricNames: Record<Metric, string> = { price: "Preço", change24h: "Variação 24h", quoteVolume24h: "Volume 24h" };
 
-export default function MarketAlerts({ symbols, markets, flow }: { symbols: string[]; markets: Record<string, MarketSnapshot>; flow: ScannerFlowSnapshot | null }) {
+export default function MarketAlerts({ symbols, markets }: { symbols: string[]; markets: Record<string, MarketSnapshot> }) {
   const [rules, setRules] = useState<Rule[]>([]);
   const [hydrated, setHydrated] = useState(false);
   const [symbol, setSymbol] = useState("BTCUSDT");
@@ -25,7 +25,7 @@ export default function MarketAlerts({ symbols, markets, flow }: { symbols: stri
   useEffect(() => {
     try {
       const saved = JSON.parse(window.localStorage.getItem(storageKey) ?? "[]") as Rule[];
-      setRules(Array.isArray(saved) ? saved.filter(rule => rule && typeof rule.id === "string" && symbols.includes(rule.symbol) && Number.isFinite(rule.threshold)) : []);
+      setRules(Array.isArray(saved) ? saved.filter(rule => rule && typeof rule.id === "string" && symbols.includes(rule.symbol) && ["price", "change24h", "quoteVolume24h"].includes(rule.metric) && Number.isFinite(rule.threshold)) : []);
     } catch { setRules([]); }
     setHydrated(true);
     setPermission("Notification" in window ? Notification.permission : "unsupported");
@@ -40,13 +40,10 @@ export default function MarketAlerts({ symbols, markets, flow }: { symbols: stri
     const currentValues = new Map<string, number>();
     for (const asset of symbols) {
       const market = markets[asset];
-      const flowAsset = flow?.assets[asset];
       const values: Partial<Record<Metric, number | null | undefined>> = {
         price: market?.price,
         change24h: market?.change24h,
         quoteVolume24h: market?.quoteVolume24h,
-        relativeFlow15m: flowAsset?.relativeFlow15m,
-        cvdNotional15m: flowAsset?.cvdNotional15m,
       };
       for (const [key, value] of Object.entries(values)) if (value != null && Number.isFinite(value)) currentValues.set(`${asset}:${key}`, value);
     }
@@ -68,12 +65,12 @@ export default function MarketAlerts({ symbols, markets, flow }: { symbols: stri
       if (noticeTimer.current) clearTimeout(noticeTimer.current);
       noticeTimer.current = setTimeout(() => setNotice(""), 10_000);
       if ("Notification" in window && Notification.permission === "granted") {
-        try { new Notification("NEXUS Spot · Alerta", { body: message }); } catch { /* in-app notice remains visible */ }
+        try { new Notification("NEXUS · Alerta", { body: message }); } catch { /* in-app notice remains visible */ }
       }
       const firedAt = new Map(fired.map(rule => [rule.id, now]));
       setRules(previous => previous.map(rule => firedAt.has(rule.id) ? { ...rule, lastTriggeredAt: now } : rule));
     }
-  }, [symbols, markets, flow, rules]);
+  }, [symbols, markets, rules]);
 
   const addRule = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -89,10 +86,10 @@ export default function MarketAlerts({ symbols, markets, flow }: { symbols: stri
       <label>Ativo<select value={symbol} onChange={event => setSymbol(event.target.value)}>{symbols.map(asset => <option key={asset} value={asset}>{asset.replace("USDT", "")}/USDT</option>)}</select></label>
       <label>Métrica<select value={metric} onChange={event => setMetric(event.target.value as Metric)}>{Object.entries(metricNames).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
       <label>Condição<select value={operator} onChange={event => setOperator(event.target.value as Operator)}><option value="above">Cruzar acima</option><option value="below">Cruzar abaixo</option></select></label>
-      <label>Limite <span className="subtle">{metric === "price" || metric === "quoteVolume24h" || metric === "cvdNotional15m" ? "USDT" : metric === "change24h" ? "%" : "×"}</span><input type="number" step="any" value={threshold} onChange={event => setThreshold(event.target.value)} placeholder={metric === "price" ? "Ex.: 65000" : metric === "change24h" ? "Ex.: 5" : metric === "relativeFlow15m" ? "Ex.: 1.5" : "Ex.: 1000000"} required/></label>
+      <label>Limite <span className="subtle">{metric === "change24h" ? "%" : "USDT"}</span><input type="number" step="any" value={threshold} onChange={event => setThreshold(event.target.value)} placeholder={metric === "price" ? "Ex.: 65000" : metric === "change24h" ? "Ex.: 5" : "Ex.: 1000000"} required/></label>
       <button className="alert-add" type="submit"><Plus size={13}/> Criar alerta</button>
     </form>
-    <div className="alert-hint">O alerta dispara quando a condição cruza o limite. Cada regra tem cooldown de 15 min. Os dados de fluxo são observações da Binance e o alerta só funciona enquanto este terminal estiver aberto.</div>
+    <div className="alert-hint">O alerta dispara quando a condição cruza o limite. Cada regra tem cooldown de 15 min e só funciona enquanto este terminal estiver aberto.</div>
     {notice && <div className="alert-notice" role="status"><Bell size={13}/>{notice}</div>}
     <div className="alert-rules">{rules.map(rule => <div className={`alert-rule ${rule.enabled ? "" : "disabled"}`} key={rule.id}>
       <button className={`signal-toggle ${rule.enabled ? "active" : ""}`} onClick={() => setRules(current => current.map(item => item.id === rule.id ? { ...item, enabled: !item.enabled } : item))} aria-label={`${rule.enabled ? "Desativar" : "Ativar"} alerta`}>{rule.enabled ? "ATIVO" : "PAUSADO"}</button>
@@ -107,6 +104,5 @@ export default function MarketAlerts({ symbols, markets, flow }: { symbols: stri
 function formatThreshold(metric: Metric, value: number) {
   if (metric === "price") return `${fmtPrice(value)} USDT`;
   if (metric === "change24h") return `${value}%`;
-  if (metric === "relativeFlow15m") return `${value}×`;
   return `${fmtCompact(value)} USDT`;
 }

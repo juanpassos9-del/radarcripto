@@ -6,7 +6,7 @@ import PerpetualMiniChart from "@/components/perpetual-mini-chart";
 import MarketScanner from "@/components/market-scanner";
 import MarketAlerts from "@/components/market-alerts";
 import MarketContext from "@/components/market-context";
-import { fmtCompact, fmtPrice, fmtTime, getJson, getMarketWsBase, getMarketWsToken, marketDataLabel, type BreakoutSignalData, type Candle, type ChartOverlays, type MarketSnapshot, type ReversalSignalData, type ScannerFlowSnapshot, type Trade, type TrendSignalData, type VolatilityZones, type VwapDeviationSignalData } from "@/lib/market";
+import { fmtCompact, fmtPrice, fmtTime, getJson, getMarketWsBase, getMarketWsToken, marketDataLabel, type BreakoutSignalData, type Candle, type ChartOverlays, type MarketSnapshot, type ReversalSignalData, type TrendSignalData, type VolatilityZones, type VwapDeviationSignalData } from "@/lib/market";
 
 const assets = [
   "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT",
@@ -32,10 +32,7 @@ export default function Terminal() {
   const wsMarketSnapshotsRef = useRef<Record<string, MarketSnapshot>>({});
   selectedKeyRef.current = `${symbol}|${interval}|${market}`;
   const [markets, setMarkets] = useState<Record<string, MarketSnapshot>>({});
-  const [scannerFlow, setScannerFlow] = useState<ScannerFlowSnapshot | null>(null);
   const [candles, setCandles] = useState<Candle[]>([]);
-  const [trades, setTrades] = useState<Trade[]>([]);
-  const [tradeSources, setTradeSources] = useState<Record<string, string>>({});
   const [reversalData, setReversalData] = useState<ReversalSignalData | null>(null);
   const [breakoutData, setBreakoutData] = useState<BreakoutSignalData | null>(null);
   const [trendData, setTrendData] = useState<TrendSignalData | null>(null);
@@ -143,31 +140,6 @@ export default function Terminal() {
       });
     await candlesTask;
   }, [symbol, interval, market]);
-
-  // Seed the tape from REST, then use REST only as a fallback while the live stream is disconnected.
-  useEffect(() => {
-    let active = true;
-    let refreshing = false;
-    const refresh = () => getJson<{ trades: Trade[]; sources?: Record<string, string> }>(`/api/trades?symbol=${symbol}&market=${market}&limit=60`)
-      .then(data => {
-        if (!active) return;
-        setTradeSources(data.sources ?? {});
-        setTrades(current => {
-          const unique = new Map<string, Trade>();
-          for (const trade of [...current, ...data.trades]) unique.set(`${trade.source ?? "Hyperliquid"}:${trade.id}`, trade);
-          return [...unique.values()].sort((a, b) => b.time - a.time).slice(0, 60);
-        });
-      })
-      .catch(() => undefined);
-    const guardedRefresh = () => {
-      if (!active || refreshing || marketSocketConnectedRef.current || document.visibilityState !== "visible") return;
-      refreshing = true;
-      void refresh().finally(() => { refreshing = false; });
-    };
-    guardedRefresh();
-    const timer = window.setInterval(guardedRefresh, market === "perpetual" ? 10_000 : 30_000);
-    return () => { active = false; window.clearInterval(timer); };
-  }, [symbol, market]);
 
   const loadReversalSignals = useCallback(async () => {
     const requestId = ++reversalRequestRef.current;
@@ -285,22 +257,11 @@ export default function Terminal() {
 
   useEffect(() => {
     let active = true;
-    if (market === "perpetual") { setScannerFlow(null); return; }
-    const refresh = () => getJson<ScannerFlowSnapshot>("/api/scanner-flow")
-      .then(data => { if (active) setScannerFlow(data); })
-      .catch(() => { if (active) setScannerFlow(null); });
-    void refresh();
-    const timer = window.setInterval(() => { if (document.visibilityState === "visible") void refresh(); }, 60_000);
-    return () => { active = false; window.clearInterval(timer); };
-  }, [market]);
-
-  useEffect(() => {
-    let active = true;
     let polling = false;
     setLoading(true);
     historicalCandlesReadyRef.current = false;
     setCandleError("");
-    setCandles([]); setTrades([]);
+    setCandles([]);
     setReversalData(null);
     loadAsset(true);
     let historyRecovery: number | null = window.setInterval(() => {
@@ -352,16 +313,7 @@ export default function Terminal() {
         if (!active || selectedKeyRef.current !== `${symbol}|${interval}|${market}`) return;
         try {
             const message = JSON.parse(event.data) as { type: string; data: unknown; closed?: boolean };
-          if (message.type === "trade") {
-            const trade = Array.isArray(message.data)
-              ? (() => {
-                const [id, time, price, quantity, side] = message.data as [string | number, number, number, number, "buy" | "sell"];
-                return { id: String(id), time, price, quantity, side, source: "Hyperliquid" } satisfies Trade;
-              })()
-              : message.data as Trade;
-            const tradeKey = `${trade.source ?? "Hyperliquid"}:${trade.id}`;
-            setTrades(current => [trade, ...current.filter(t => `${t.source ?? "Hyperliquid"}:${t.id}` !== tradeKey)].slice(0, 60));
-          } else if (message.type === "market") {
+          if (message.type === "market") {
             const snapshot: MarketSnapshot = Array.isArray(message.data)
               ? (() => {
                 const [asset, price, eventTime, receivedAt] = message.data as [string, number | null, number | null, number];
@@ -455,36 +407,6 @@ export default function Terminal() {
   const latestVwapDeviation = vwapDeviationData?.latest ?? null;
   const sigmaDistance = current?.price != null && volatility?.reference != null && volatility.garch?.dailyVol ? Math.log(current.price / volatility.reference) / volatility.garch.dailyVol : null;
   const sigmaZone = sigmaDistance == null ? "Sem dados" : Math.abs(sigmaDistance) < 0.5 ? "Neutra" : Math.abs(sigmaDistance) < 1 ? "Moderada" : Math.abs(sigmaDistance) < 2 ? "Atenção" : Math.abs(sigmaDistance) < 3 ? "Extrema" : "Anomalia";
-  const cvd = useMemo(() => trades.reduce((sum, trade) => sum + (trade.side === "buy" ? 1 : -1) * trade.quantity, 0), [trades]);
-  const buyVolume = useMemo(() => trades.filter(t => t.side === "buy").reduce((n,t) => n+t.quantity,0), [trades]);
-  const sellVolume = useMemo(() => trades.filter(t => t.side === "sell").reduce((n,t) => n+t.quantity,0), [trades]);
-  const tradeOutliers = useMemo(() => {
-    const notionalsBySource = new Map<string, number[]>();
-    for (const trade of trades) {
-      const source = trade.source ?? "Hyperliquid";
-      const values = notionalsBySource.get(source) ?? [];
-      values.push(trade.price * trade.quantity);
-      notionalsBySource.set(source, values);
-    }
-    const medians = new Map<string, number>();
-    for (const [source, values] of notionalsBySource) {
-      if (values.length < 5) continue;
-      const sorted = values.slice().sort((a, b) => a - b);
-      const middle = Math.floor(sorted.length / 2);
-      medians.set(source, sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2);
-    }
-    const outliers = new Map<string, { notional: number; median: number; ratio: number }>();
-    for (const trade of trades) {
-      const source = trade.source ?? "Hyperliquid";
-      const median = medians.get(source);
-      const notional = trade.price * trade.quantity;
-      if (median == null || median <= 0) continue;
-      const threshold = Math.max(10_000, median * 5);
-      if (notional >= threshold) outliers.set(`${source}:${trade.id}`, { notional, median, ratio: notional / median });
-    }
-    return outliers;
-  }, [trades]);
-  const coverage = Math.min(100, Math.round((trades.length / 60) * 100));
   const directionClass = (value: number | null | undefined) => value != null && value >= 0 ? "pos" : "neg";
   const placeRiskRewardPoint = useCallback((price: number) => {
     if (riskRewardLevels.entry == null) setRiskRewardLevels({ entry: price, stop: null });
@@ -515,7 +437,7 @@ export default function Terminal() {
   return <main className="shell">
     <header className="topbar">
       <div className="brand"><div className="logo">N</div><div><strong>NEXUS</strong><small>MARKET FLOW TERMINAL</small></div></div>
-      <nav className="nav"><button className="active" onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}>Terminal</button><a href="/tradfi">Índices & Forex</a><a href="/macro">Macro Quant</a><button onClick={() => document.getElementById("scanner")?.scrollIntoView({ behavior: "smooth" })}>Scanner</button><button onClick={() => document.getElementById("alerts")?.scrollIntoView({ behavior: "smooth" })}>Alertas</button><button onClick={() => document.getElementById("context")?.scrollIntoView({ behavior: "smooth" })}>Contexto</button><button onClick={() => document.getElementById("flow")?.scrollIntoView({ behavior: "smooth" })}>Fluxo</button><button onClick={() => document.getElementById("data")?.scrollIntoView({ behavior: "smooth" })}>Dados</button></nav>
+      <nav className="nav"><button className="active" onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}>Terminal</button><a href="/tradfi">Índices & Forex</a><a href="/macro">Macro Quant</a><button onClick={() => document.getElementById("scanner")?.scrollIntoView({ behavior: "smooth" })}>Scanner</button><button onClick={() => document.getElementById("alerts")?.scrollIntoView({ behavior: "smooth" })}>Alertas</button><button onClick={() => document.getElementById("context")?.scrollIntoView({ behavior: "smooth" })}>Contexto</button><button onClick={() => document.getElementById("data")?.scrollIntoView({ behavior: "smooth" })}>Dados</button></nav>
       <div className="topright"><div className="live"><span className={`dot ${apiState === "error" ? "neg" : ""}`} />{apiState === "connected" ? "STREAM AO VIVO" : apiState === "error" ? "API OFFLINE" : "CONECTANDO"}</div><span className="exchange">{marketDataLabel}</span><button className="iconbtn" title="Pesquisar ativo"><Search size={16}/></button><button className="iconbtn" title="Configurações"><Settings2 size={16}/></button></div>
     </header>
 
@@ -560,17 +482,14 @@ export default function Terminal() {
         {miniSymbols.map((miniSymbol, index) => <PerpetualMiniChart key={index} symbol={miniSymbol} onSymbolChange={next => setMiniSymbols(current => current.map((value, itemIndex) => itemIndex === index ? next : value))} snapshot={markets[miniSymbol]} visibility={miniChartVisibility} signalParams={miniSignalParams} seriesStyle={mainChartStyle}/>) }
       </div>
 
-      <div className="bottomgrid" id="flow">
-        <section className="panel"><div className="panelhead"><span className="paneltitle">Times & Trades · Hyperliquid</span><span className={`badge ${tradeSources["Hyperliquid"] === "live" ? "good" : ""}`}>{(tradeSources["Hyperliquid"] ?? "connecting").toUpperCase()}</span></div>          <div className="tape"><div className="taperow header"><span>HORA · UTC−3</span><span>PREÇO</span><span>QTD. / VALOR</span><span>LADO AGRESSOR</span><span>ORIGEM</span></div>
-            {trades.slice(0,18).map((trade,i)=>{const source=trade.source??"Hyperliquid";const id=`${source}:${trade.id}`;const anomaly=tradeOutliers.get(id);const notional=trade.price*trade.quantity;return <div className={`taperow ${anomaly?"trade-outlier":""}`} key={`${id}-${i}`} title={anomaly?`Valor ≈ $${fmtCompact(anomaly.notional)} · ${anomaly.ratio.toFixed(1)}× mediana de ${source} (janela de até 24 trades)`:undefined}><span className="mono" style={{ color: "#8290a0" }}>{fmtTime(trade.time)}</span><span className={`mono ${trade.side === "buy" ? "pos" : "neg"}`}>{fmtPrice(trade.price, 2)}</span><span className="trade-quantity"><strong className="mono">{trade.quantity.toFixed(5)}</strong><small>≈ ${fmtCompact(notional)}</small></span><span style={{ textAlign: "right", color: trade.side === "buy" ? "#44d49a" : "#ff667c" }}>{trade.side === "buy" ? "▲ COMPRA" : "▼ VENDA"}</span><span className="trade-origin"><span>{source}</span>{anomaly&&<b className="trade-anomaly">ALTO · {anomaly.ratio.toFixed(0)}×</b>}</span></div>})}
-            {trades.length === 0 && <div className="loading">Aguardando negociações observadas…</div>}
-          </div><div className="disclaimer">ALTO = notional ≥5× mediana dos trades visíveis e ≥US$ 10 mil. A fita mostra apenas execuções recentes observadas no contrato Hyperliquid selecionado.</div>
-        </section>
-
-        <section className="panel" id="data"><div className="panelhead"><span className="paneltitle">Fluxo observado</span><Database size={13} color="#8794a2"/></div>
-          <div className="coverage"><div className="coverrow"><span>CVD PERP · AMOSTRA VISÍVEL</span><strong className={`mono ${cvd >= 0 ? "pos" : "neg"}`}>{cvd >= 0 ? "+" : ""}{cvd.toFixed(5)} {nameOf(symbol)}</strong></div><div className="coverrow"><span>Agressão compradora · Hyperliquid</span><span className="mono pos">{buyVolume.toFixed(4)}</span></div><div className="coverrow"><span>Agressão vendedora · Hyperliquid</span><span className="mono neg">{sellVolume.toFixed(4)}</span></div><div className="coveragebar"><div style={{ width: `${coverage}%` }}/></div><div className="coverrow"><span>Trades visíveis</span><span className="mono">{trades.length} / 60</span></div><div className="coverrow"><span>Fonte</span><span className={`mono ${tradeSources["Hyperliquid"] === "live" ? "pos" : "neg"}`}>{(tradeSources["Hyperliquid"] ?? "connecting").toUpperCase()}</span></div><div className="coverrow"><span>Último trade</span><span className="mono">{trades[0]?.time ? fmtTime(trades[0].time) : "—"}</span></div><div className="footnote">Amostra recente do contrato perpétuo Hyperliquid selecionado. CVD usa o lado agressor informado pela exchange; não representa o fluxo de todo o mercado.</div><hr style={{ border: 0, borderTop: "1px solid #202833", margin: "9px 0" }}/><div className="coverrow"><span>Sentimento · Fear & Greed</span><strong className="mono" style={{ color: fear?.value != null ? "#d5c080" : "#8996a5" }}>{fear?.value != null ? `${fear.value} · ${fear.label}` : "Indisponível"}</strong></div><div className="coverrow"><span>Mercado</span><span className="mono">Perpétuo USD · Hyperliquid</span></div><div className="coverrow"><span>Preço de referência perpétuo</span><span className="mono">{fmtPrice(current?.price)}</span></div></div>
-        </section>
-      </div>
+      <section className="panel" id="data">
+        <div className="panelhead"><span className="paneltitle">Contexto do perpétuo</span><Database size={13} color="#8794a2"/></div>
+        <div className="coverage">
+          <div className="coverrow"><span>Sentimento · Fear & Greed</span><strong className="mono" style={{ color: fear?.value != null ? "#d5c080" : "#8996a5" }}>{fear?.value != null ? `${fear.value} · ${fear.label}` : "Indisponível"}</strong></div>
+          <div className="coverrow"><span>Mercado</span><span className="mono">Perpétuo USD · Hyperliquid</span></div>
+          <div className="coverrow"><span>Preço de referência</span><span className="mono">{fmtPrice(current?.price)}</span></div>
+        </div>
+      </section>
 
         <section className="strategy-section" aria-label="Painéis das estratégias">
           <div className="strategy-section-head">
@@ -617,8 +536,8 @@ export default function Terminal() {
       </div>
 
       <div className="scanner-insights">
-        <MarketScanner symbols={assets} markets={markets} flow={scannerFlow} selectedSymbol={symbol} onSelect={setSymbol}/>
-        <div className="insights-grid"><MarketAlerts symbols={assets} markets={markets} flow={scannerFlow}/><MarketContext markets={markets}/></div>
+        <MarketScanner symbols={assets} markets={markets} selectedSymbol={symbol} onSelect={setSymbol}/>
+        <div className="insights-grid"><MarketAlerts symbols={assets} markets={markets}/><MarketContext markets={markets}/></div>
       </div>
 
       <div className="statusbar"><span><Wifi size={11} color={apiState === "connected" ? "#44d49a" : "#f0bd61"}/> {apiState === "connected" ? "API conectada" : apiState === "error" ? "API indisponível" : "Conectando API"}</span><span>{marketDataLabel}</span><span>Snapshot {fmtTime(current?.receivedAt)}</span><span>Latência {current?.latencyMs != null ? `${current.latencyMs} ms` : "—"}</span>{(betaLimitMessage || apiMessage) && <span className="neg" title={betaLimitMessage || apiMessage}>{(betaLimitMessage || apiMessage).slice(0, 85)}</span>}<button className="alertbutton" onClick={() => document.getElementById("alerts")?.scrollIntoView({ behavior: "smooth" })}><Bell size={11}/>Configurar alertas</button><span className="right">SOMENTE ANÁLISE · NÃO ENVIA ORDENS</span><CircleHelp size={12}/></div>
