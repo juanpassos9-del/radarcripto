@@ -11,4 +11,6 @@ export async function middleware(request: NextRequest) {
   return NextResponse.next();
 }
 
-export const config = { matcher: ["/((?!api/auth|health|_next/static|_next/image|favicon.ico).*)"] };
+// API endpoints must return their own JSON 401/4xx responses. Redirecting
+// market fetches to /login makes the browser receive HTML where charts expect JSON.
+export const config = { matcher: ["/((?!api/(?:auth|market)(?:/|$)|health|_next/static|_next/image|favicon.ico).*)"] };
