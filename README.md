@@ -27,9 +27,8 @@ Copie `.env.example` para `.env.local` se precisar trocar a URL do WebSocket. AP
 - Cotações 24h e candles OHLCV históricos, com preço, hora de evento/recebimento e latência aproximada.
 - Candles ao vivo por WebSocket e gráfico de candles/volume, intervalos de 1m a 1M.
 - Trades agregados reais (aggTrades), classificação do lado agressor conforme campo `m` da Binance e deduplicação por ID. Um coletor em segundo plano acompanha os 25 pares sem depender de uma tela aberta, tenta recuperar até 5.000 IDs ausentes por lacuna via REST pública da Binance e grava trades em Postgres ou SQLite. Trades brutos duram uma hora por padrão; barras compactas de fluxo por minuto ficam até 30 dias (`FLOW_RETENTION_HOURS` e `FLOW_AGG_RETENTION_DAYS`), configurados para reduzir consumo no banco gratuito. O limite de recuperação é configurável por `FLOW_GAP_RECOVERY_MAX_TRADES`. Qualidade/latência em `/api/flow-quality` e histórico em `/api/flow-history`.
-- Book agregado Spot de Binance, Kraken, Coinbase, BingX e OKX para os ativos solicitados: snapshots/deltas públicos são agrupados em faixas de 0,1 bp, com corretoras contribuintes identificadas por nível e estado/atualização por fonte. O backend limita as quatro fontes externas a cinco ativos usados recentemente e a 150 níveis por lado para caber no Render Free. USD é tratado como aproximadamente 1 USDT; gap e níveis consolidados são indicativos, não cotações executáveis.
 - Times & Trades agrega negociações públicas de Binance, Kraken, Coinbase, BingX e OKX por horário, conserva a corretora de origem e classifica a agressão segundo cada feed. O CVD soma quantidades na unidade do ativo base, não nocional em USD/USDT. O armazenamento histórico e backfill continuam exclusivos da Binance.
-- Seção TradFi independente em `/tradfi` com contratos perpétuos públicos BingX: 37 pares Forex e um grupo selecionado de índices globais em USDT. Traz candles, ticker, book e trades BingX com cache compartilhado; contratos indisponíveis/pausados podem ficar sem dados fora da sessão. Não reutiliza sinais nem fluxo Spot.
+- Seção TradFi independente em `/tradfi` com contratos perpétuos públicos BingX: 37 pares Forex e um grupo selecionado de índices globais em USDT. Traz candles, ticker e trades com cache compartilhado; contratos indisponíveis/pausados podem ficar sem dados fora da sessão. Não reutiliza sinais nem fluxo Spot.
 - CVD da amostra visível e CVD histórico por barras persistidas. As barras contêm OHLC, quantidade/notional comprador e vendedor e contagem de trades; são criadas por trigger apenas quando um aggTrade novo é inserido, o que preserva a deduplicação. A interface oferece janelas de 6h, 24h e 7d; `/api/flow-history` aceita intervalos de 1, 5, 15, 30 e 60 minutos e informa uma estimativa de cobertura.
 - Zonas diárias de volatilidade GARCH(1,1) e HV252 nos gráficos intradiários, com referência no último fechamento diário concluído, faixas lognormais e controles para ocultar cada conjunto. O candle diário ainda aberto é excluído.
 - Sinais determinísticos de reversão BUY/SELL em bandas GARCH/HV252, confirmados por rejeição em candle fechado, filtro de volume (1,2× a média dos 20 candles prévios), score mínimo 50 e cooldown de 10 candles. Direções, fontes, sigma mínimo e tolerância de toque são configuráveis; marcadores aparecem no gráfico e nenhuma ordem é enviada.
@@ -44,7 +43,7 @@ Copie `.env.example` para `.env.local` se precisar trocar a URL do WebSocket. AP
 
 ## Limites desta versão
 
-- Footprint e heatmap ainda não estão implementados. O histórico do book começa quando o coletor inicia; esta versão não persiste snapshots e mantém estado apenas em memória.
+- O book de ofertas foi removido; o Terminal mantém preços, candles, indicadores e Times & Trades.
 - CVD e volume de trades no painel representam a amostra observada, não todo o volume do candle nem histórico completo. Binance, Kraken, Coinbase, BingX e OKX são mercados distintos: a agregação não representa todas as exchanges e depende de disponibilidade/listagem do par em cada uma. A API pode buscar uma amostra REST recente da Binance para preencher a primeira tela; isso não equivale a cobertura contínua do coletor.
 - Índices e Forex na seção TradFi são contratos derivativos próprios da BingX, não preços de uma bolsa à vista nem cotações institucionais de Forex. Sessões, pausas, base de volume e especificações variam por contrato; o painel é informativo e não executa ordens.
 - O sinal não incorpora fluxo nem derivativos; os fatores aparecem como ausentes no motor. Não calcula entradas, stops ou alvos.
@@ -90,7 +89,7 @@ Arquitetura sugerida para evolução: separar coletores por exchange, normaliza�
 
 1. **Identidade e preferências:** migrar a lista manual de usuários para identidade persistente e adicionar isolamento por conta antes de salvar watchlists, regras de alerta e configurações no servidor.
 2. **Produto para assinantes:** limites e permissões aplicados no backend, provedor de cobrança, webhooks idempotentes, privacidade e monitoramento.
-3. **Mais análise de fluxo:** avaliar retenção e uso real das barras agregadas; persistir dados adicionais do book somente após medir volume e capacidade.
+3. **Mais análise de fluxo:** avaliar retenção e uso real das barras agregadas antes de ampliar a coleta.
 4. **Expansão:** Bybit e outras fontes após revisar APIs, limites e licenças de redistribuição.
 
 ## Verificação de licença de terceiros

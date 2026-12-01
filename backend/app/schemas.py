@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 
 class MarketSnapshot(BaseModel):
@@ -16,27 +16,6 @@ class MarketSnapshot(BaseModel):
     receivedAt: int
     latencyMs: int | None
     status: Literal["live", "stale", "unavailable"]
-
-
-class Level(BaseModel):
-    price: float
-    quantity: float
-    total: float
-    sources: list[str] = Field(default_factory=list)
-
-
-class BookSnapshot(BaseModel):
-    symbol: str
-    bids: list[Level]
-    asks: list[Level]
-    spread: float
-    imbalance: float
-    eventTime: int | None
-    receivedAt: int
-    status: str
-    source: str = "Binance"
-    sources: dict[str, str] = Field(default_factory=dict)
-    liquidityBands: dict[str, float] = Field(default_factory=dict)
 
 
 class Trade(BaseModel):

@@ -2,10 +2,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bell, ChevronLeft, CircleHelp, Crosshair, Database, LogOut, Maximize2, Radio, Search, Settings2, Wifi } from "lucide-react";
 import MarketChart, { type RiskRewardLevels } from "@/components/market-chart";
+import PerpetualMiniChart from "@/components/perpetual-mini-chart";
 import MarketScanner from "@/components/market-scanner";
 import MarketAlerts from "@/components/market-alerts";
 import MarketContext from "@/components/market-context";
-import { fmtCompact, fmtPrice, fmtTime, getJson, getMarketWsToken, marketDataLabel, type BookData, type BreakoutSignalData, type Candle, type ChartOverlays, type MarketSnapshot, type ReversalSignalData, type ScannerFlowSnapshot, type Trade, type TrendSignalData, type VolatilityZones, type VwapDeviationSignalData } from "@/lib/market";
+import { fmtCompact, fmtPrice, fmtTime, getJson, getMarketWsToken, marketDataLabel, type BreakoutSignalData, type Candle, type ChartOverlays, type MarketSnapshot, type ReversalSignalData, type ScannerFlowSnapshot, type Trade, type TrendSignalData, type VolatilityZones, type VwapDeviationSignalData } from "@/lib/market";
 
 const assets = [
   "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT",
@@ -16,11 +17,12 @@ const assets = [
 ];
 const intervals = ["1m", "5m", "15m", "1h", "4h", "1d"];
 const nameOf = (symbol: string) => symbol.replace("USDT", "");
-
 export default function Terminal() {
   const [symbol, setSymbol] = useState("BTCUSDT");
+  const [miniSymbols, setMiniSymbols] = useState(["ETHUSDT", "AAVEUSDT"]);
   const [watchlistCollapsed, setWatchlistCollapsed] = useState(false);
   const [interval, setInterval] = useState("5m");
+  const [mainChartStyle, setMainChartStyle] = useState<"candles" | "line">("candles");
   const [riskRewardMode, setRiskRewardMode] = useState(false);
   const [riskRewardLevels, setRiskRewardLevels] = useState<RiskRewardLevels>({ entry: null, stop: null });
   const [market] = useState<"perpetual">("perpetual");
@@ -32,9 +34,6 @@ export default function Terminal() {
   const [markets, setMarkets] = useState<Record<string, MarketSnapshot>>({});
   const [scannerFlow, setScannerFlow] = useState<ScannerFlowSnapshot | null>(null);
   const [candles, setCandles] = useState<Candle[]>([]);
-  const [book, setBook] = useState<BookData | null>(null);
-  const [bookThreshold, setBookThreshold] = useState(10_000);
-  const [showAllBookLevels, setShowAllBookLevels] = useState(false);
   const [trades, setTrades] = useState<Trade[]>([]);
   const [tradeSources, setTradeSources] = useState<Record<string, string>>({});
   const [reversalData, setReversalData] = useState<ReversalSignalData | null>(null);
@@ -147,10 +146,7 @@ export default function Terminal() {
           : `Candles: ${message}`);
         if (isFirst) setLoading(false);
       });
-    const bookTask = getJson<BookData>(`/api/book?symbol=${symbol}&market=${market}&limit=16`)
-      .then(data => { if (selectedKeyRef.current === requestKey) setBook(data); })
-      .catch(() => { if (selectedKeyRef.current === requestKey) setBook(null); });
-    await Promise.allSettled([candlesTask, bookTask]);
+    await candlesTask;
   }, [symbol, interval, market]);
 
   // Seed the tape from REST, then use REST only as a fallback while the live stream is disconnected.
@@ -309,7 +305,7 @@ export default function Terminal() {
     setLoading(true);
     historicalCandlesReadyRef.current = false;
     setCandleError("");
-    setCandles([]); setBook(null); setTrades([]);
+    setCandles([]); setTrades([]);
     setReversalData(null);
     loadAsset(true);
     let historyRecovery: number | null = window.setInterval(() => {
@@ -365,12 +361,25 @@ export default function Terminal() {
         try {
             const message = JSON.parse(event.data) as { type: string; data: unknown; closed?: boolean };
           if (message.type === "trade") {
-            const trade = message.data as Trade;
+            const trade = Array.isArray(message.data)
+              ? (() => {
+                const [id, time, price, quantity, side] = message.data as [string | number, number, number, number, "buy" | "sell"];
+                return { id: String(id), time, price, quantity, side, source: "Hyperliquid" } satisfies Trade;
+              })()
+              : message.data as Trade;
             const tradeKey = `${trade.source ?? "Hyperliquid"}:${trade.id}`;
             setTrades(current => [trade, ...current.filter(t => `${t.source ?? "Hyperliquid"}:${t.id}` !== tradeKey)].slice(0, 60));
-          } else if (message.type === "book") setBook(message.data as BookData);
-          else if (message.type === "market") {
-            const snapshot = message.data as MarketSnapshot;
+          } else if (message.type === "market") {
+            const snapshot: MarketSnapshot = Array.isArray(message.data)
+              ? (() => {
+                const [asset, price, eventTime, receivedAt] = message.data as [string, number | null, number | null, number];
+                return {
+                  symbol: asset, price, change24h: null, volume24h: null, quoteVolume24h: null,
+                  high24h: null, low24h: null, source: "Hyperliquid Perpetual", eventTime,
+                  receivedAt, latencyMs: 0, status: "live",
+                };
+              })()
+              : message.data as MarketSnapshot;
             setMarkets(current => {
               const previous = wsMarketSnapshotsRef.current[snapshot.symbol] ?? current[snapshot.symbol];
               const merged = {
@@ -387,7 +396,12 @@ export default function Terminal() {
             });
           } else if (message.type === "candle") {
             if (!historicalCandlesReadyRef.current) return;
-            const candle = message.data as Candle;
+            const candle: Candle = Array.isArray(message.data)
+              ? (() => {
+                const [time, open, high, low, close, volume] = message.data as [number, number, number, number, number, number];
+                return { time, open, high, low, close, volume };
+              })()
+              : message.data as Candle;
             setCandles(current => { const next = [...current]; const i = next.findIndex(c => c.time === candle.time); if (i >= 0) next[i] = candle; else next.push(candle); return next.slice(-260); });
             if (message.closed) { void loadReversalSignals(); void loadBreakoutSignals(); void loadTrendSignals(); void loadVwapDeviationSignals(); }
           }
@@ -444,29 +458,11 @@ export default function Terminal() {
     const candleTimes = new Set(candles.map(candle => candle.time));
     return showVwapDeviation ? (vwapDeviationData?.signals ?? []).filter(item => candleTimes.has(item.time)) : [];
   }, [candles, showVwapDeviation, vwapDeviationData]);
+  const miniChartVisibility = useMemo(() => ({ garch: showGarchZones, hv: showHvZones, volume: showVolumeAnomalies, vwaps: showAnchoredVwaps, previous: showPreviousLevels, monochrome: monochromeChart, reversal: true, breakout: true, trend: showTrendSignals, dv: showVwapDeviation }), [showGarchZones, showHvZones, showVolumeAnomalies, showAnchoredVwaps, showPreviousLevels, monochromeChart, showTrendSignals, showVwapDeviation]);
+  const miniSignalParams = useMemo(() => ({ minSigma, touchTolerancePct, minReversalScore, cooldownCandles, buyEnabled, sellEnabled, garchSignalEnabled, hvSignalEnabled, volumeFilterEnabled, breakoutPercentile, breakoutVolumeMultiple, breakoutAtrMultiple, breakoutBuyEnabled, breakoutSellEnabled, dvVolumeHigh, dvVolumeLow, dvSpreadWide, dvSpreadNarrow, dvCloseExtreme, dvAveragePeriods }), [minSigma, touchTolerancePct, minReversalScore, cooldownCandles, buyEnabled, sellEnabled, garchSignalEnabled, hvSignalEnabled, volumeFilterEnabled, breakoutPercentile, breakoutVolumeMultiple, breakoutAtrMultiple, breakoutBuyEnabled, breakoutSellEnabled, dvVolumeHigh, dvVolumeLow, dvSpreadWide, dvSpreadNarrow, dvCloseExtreme, dvAveragePeriods]);
   const latestVwapDeviation = vwapDeviationData?.latest ?? null;
   const sigmaDistance = current?.price != null && volatility?.reference != null && volatility.garch?.dailyVol ? Math.log(current.price / volatility.reference) / volatility.garch.dailyVol : null;
   const sigmaZone = sigmaDistance == null ? "Sem dados" : Math.abs(sigmaDistance) < 0.5 ? "Neutra" : Math.abs(sigmaDistance) < 1 ? "Moderada" : Math.abs(sigmaDistance) < 2 ? "Atenção" : Math.abs(sigmaDistance) < 3 ? "Extrema" : "Anomalia";
-  const bestBid = book?.bids[0]?.price ?? null;
-  const bestAsk = book?.asks[0]?.price ?? null;
-  const liveBookSources = Object.values(book?.sources ?? {}).filter(status => status === "live").length;
-  const visibleAsks = useMemo(() => {
-    const levels = book?.asks?.slice().reverse() ?? [];
-    return (showAllBookLevels ? levels : levels.filter(level => level.price * level.quantity >= bookThreshold)).slice(0, 7);
-  }, [book, bookThreshold, showAllBookLevels]);
-  const visibleBids = useMemo(() => {
-    const levels = book?.bids ?? [];
-    return (showAllBookLevels ? levels : levels.filter(level => level.price * level.quantity >= bookThreshold)).slice(0, 7);
-  }, [book, bookThreshold, showAllBookLevels]);
-  const bookMaxNotional = useMemo(() => Math.max(1, ...visibleAsks.map(level => level.price * level.quantity), ...visibleBids.map(level => level.price * level.quantity)), [visibleAsks, visibleBids]);
-  const cumulativeAsks = useMemo(() => {
-    let total = 0;
-    return visibleAsks.map(level => { total += level.price * level.quantity; return total; });
-  }, [visibleAsks]);
-  const cumulativeBids = useMemo(() => {
-    let total = 0;
-    return visibleBids.map(level => { total += level.price * level.quantity; return total; });
-  }, [visibleBids]);
   const cvd = useMemo(() => trades.reduce((sum, trade) => sum + (trade.side === "buy" ? 1 : -1) * trade.quantity, 0), [trades]);
   const buyVolume = useMemo(() => trades.filter(t => t.side === "buy").reduce((n,t) => n+t.quantity,0), [trades]);
   const sellVolume = useMemo(() => trades.filter(t => t.side === "sell").reduce((n,t) => n+t.quantity,0), [trades]);
@@ -562,11 +558,15 @@ export default function Terminal() {
 
         <div className="chart-flow-column">
         <section className="panel mainchart"><div className="assetbar"><div><h2>{nameOf(symbol)} <span style={{ color: "#7b8795", fontWeight: 400 }}>/ USD</span></h2><span className="subtle">HYPERLIQUID · PERP</span></div><span className="largeprice mono">{fmtPrice(current?.price, current?.price && current.price < 10 ? 4 : 2)}</span><span className={`asset-change ${directionClass(current?.change24h)}`}>{current?.change24h == null ? "—" : `${current.change24h >= 0 ? "+" : ""}${current.change24h.toFixed(2)}%`}</span><button className="iconbtn" title="Tela cheia" onClick={() => document.querySelector(".mainchart")?.requestFullscreen()}><Maximize2 size={14}/></button></div>
-          <div className="charttools"><span className="subtle">TF</span>{intervals.map(tf => <button key={tf} className={interval === tf ? "active" : ""} onClick={() => setInterval(tf)}>{tf.toUpperCase()}</button>)}<button className={showGarchZones ? "active" : ""} onClick={() => setShowGarchZones(v => !v)}>GARCH</button><button className={showHvZones ? "active" : ""} onClick={() => setShowHvZones(v => !v)}>HV252</button><button className={`volume-toggle ${showAnchoredVwaps ? "active" : ""}`} title="Exibe VWAPs ancoradas no início do dia, semana e mês UTC" onClick={() => setShowAnchoredVwaps(v => !v)}>VWAP D/S/M</button><button className={`volume-toggle ${showPreviousLevels ? "active" : ""}`} title="Exibe máximas e mínimas do dia, semana e mês anteriores (UTC)" onClick={() => setShowPreviousLevels(v => !v)}>H/L ANT.</button><button className={`volume-toggle ${monochromeChart ? "active" : ""}`} title="Alterna as cores das zonas GARCH/HV252, VWAPs e máximas/mínimas anteriores" aria-pressed={monochromeChart} onClick={() => setMonochromeChart(value => !value)}>MONO</button><button className={`volume-toggle ${showVolumeAnomalies ? "active" : ""}`} title="Destaca candles com volume de pelo menos 1,5× a média dos 20 candles anteriores" onClick={() => setShowVolumeAnomalies(v => !v)}>VOL ≥1,5×</button><button className={`volume-toggle ${showVwapDeviation ? "active" : ""}`} title="Sinais DV de rejeição em desvios da VWAP diária" aria-pressed={showVwapDeviation} onClick={() => setShowVwapDeviation(value => !value)}>DV</button><button className={`volume-toggle ${showTrendSignals ? "active" : ""}`} title={interval === "5m" ? "Sinais TREND de tendência no perpétuo 5m" : "TREND disponível no perpétuo 5m"} aria-pressed={showTrendSignals} disabled={interval !== "5m"} onClick={() => setShowTrendSignals(value => !value)}>TREND</button><button className={`volume-toggle ${riskRewardMode ? "active" : ""}`} title="Marque entrada e stop; os alvos de 1R e 2R são projetados automaticamente" aria-pressed={riskRewardMode} onClick={() => { setRiskRewardLevels({ entry: null, stop: null }); setRiskRewardMode(value => !value); }}>R:R</button>{riskRewardHasLevels && <button className="volume-toggle" title="Limpar desenho de risco e ganho" onClick={() => { setRiskRewardLevels({ entry: null, stop: null }); setRiskRewardMode(false); }}>LIMPAR R:R</button>}{riskRewardGuide && <span className={`risk-reward-guide ${riskRewardMode ? "drawing" : riskRewardValid ? "valid" : riskRewardHasLevels ? "invalid" : ""}`} aria-live="polite">{riskRewardGuide}</span>}<span style={{ marginLeft: "auto" }} className="subtle"><Crosshair size={12}/></span></div>
+          <div className="charttools"><span className="subtle">TF</span>{intervals.map(tf => <button key={tf} className={interval === tf ? "active" : ""} onClick={() => setInterval(tf)}>{tf.toUpperCase()}</button>)}<button className={`volume-toggle ${mainChartStyle === "candles" ? "active" : ""}`} aria-pressed={mainChartStyle === "candles"} onClick={() => setMainChartStyle("candles")}>CANDLE</button><button className={`volume-toggle ${mainChartStyle === "line" ? "active" : ""}`} aria-pressed={mainChartStyle === "line"} onClick={() => setMainChartStyle("line")}>LINHA</button><button className={showGarchZones ? "active" : ""} onClick={() => setShowGarchZones(v => !v)}>GARCH</button><button className={showHvZones ? "active" : ""} onClick={() => setShowHvZones(v => !v)}>HV252</button><button className={`volume-toggle ${showAnchoredVwaps ? "active" : ""}`} title="Exibe VWAPs ancoradas no início do dia, semana e mês UTC" onClick={() => setShowAnchoredVwaps(v => !v)}>VWAP D/S/M</button><button className={`volume-toggle ${showPreviousLevels ? "active" : ""}`} title="Exibe máximas e mínimas do dia, semana e mês anteriores (UTC)" onClick={() => setShowPreviousLevels(v => !v)}>H/L ANT.</button><button className={`volume-toggle ${monochromeChart ? "active" : ""}`} title="Alterna as cores das zonas GARCH/HV252, VWAPs e máximas/mínimas anteriores" aria-pressed={monochromeChart} onClick={() => setMonochromeChart(value => !value)}>MONO</button><button className={`volume-toggle ${showVolumeAnomalies ? "active" : ""}`} title="Destaca candles com volume de pelo menos 1,5× a média dos 20 candles anteriores" onClick={() => setShowVolumeAnomalies(v => !v)}>VOL ≥1,5×</button><button className={`volume-toggle ${showVwapDeviation ? "active" : ""}`} title="Sinais DV de rejeição em desvios da VWAP diária" aria-pressed={showVwapDeviation} onClick={() => setShowVwapDeviation(value => !value)}>DV</button><button className={`volume-toggle ${showTrendSignals ? "active" : ""}`} title={interval === "5m" ? "Sinais TREND de tendência no perpétuo 5m" : "TREND disponível no perpétuo 5m"} aria-pressed={showTrendSignals} disabled={interval !== "5m"} onClick={() => setShowTrendSignals(value => !value)}>TREND</button><button className={`volume-toggle ${riskRewardMode ? "active" : ""}`} title="Marque entrada e stop; os alvos de 1R e 2R são projetados automaticamente" aria-pressed={riskRewardMode} onClick={() => { setRiskRewardLevels({ entry: null, stop: null }); setRiskRewardMode(value => !value); }}>R:R</button>{riskRewardHasLevels && <button className="volume-toggle" title="Limpar desenho de risco e ganho" onClick={() => { setRiskRewardLevels({ entry: null, stop: null }); setRiskRewardMode(false); }}>LIMPAR R:R</button>}{riskRewardGuide && <span className={`risk-reward-guide ${riskRewardMode ? "drawing" : riskRewardValid ? "valid" : riskRewardHasLevels ? "invalid" : ""}`} aria-live="polite">{riskRewardGuide}</span>}<span style={{ marginLeft: "auto" }} className="subtle"><Crosshair size={12}/></span></div>
           <div className="chart-overlay-strip"><div className="chart-overlay-legend">{showAnchoredVwaps && <><span><i style={{ background: monochromeChart ? "rgba(255,255,255,0.92)" : "#f0bd61" }}/>VWAP D</span><span><i style={{ background: monochromeChart ? "rgba(205,205,205,0.78)" : "#4d9bff" }}/>VWAP S</span><span><i style={{ background: monochromeChart ? "rgba(155,155,155,0.68)" : "#bd82ff" }}/>VWAP M</span></>}{showPreviousLevels && <><span><i style={{ background: monochromeChart ? "linear-gradient(90deg,rgba(255,255,255,0.76) 50%,rgba(220,220,220,0.68) 50%)" : "linear-gradient(90deg,#ff667c 50%,#44d49a 50%)" }}/>D−1 H/L</span><span><i style={{ background: monochromeChart ? "linear-gradient(90deg,rgba(185,185,185,0.66) 50%,rgba(160,160,160,0.6) 50%)" : "linear-gradient(90deg,#ff9a58 50%,#28d6c5 50%)" }}/>S−1 H/L</span><span><i style={{ background: monochromeChart ? "linear-gradient(90deg,rgba(130,130,130,0.58) 50%,rgba(110,110,110,0.52) 50%)" : "linear-gradient(90deg,#e86cff 50%,#7aa2ff 50%)" }}/>M−1 H/L</span></>}</div></div>
-          <div className={`chartarea ${riskRewardMode ? "risk-reward-active" : riskRewardHasLevels ? "risk-reward-placed" : ""}`}><span className="chartlabel">{symbol} · {interval} · OHLCV PERP · HYPERLIQUID · HORÁRIO SÃO PAULO (UTC−3)</span><span className="zoneinfo">{volatility?.status === "ready" ? `GARCH D ${(volatility.garch!.dailyVol * 100).toFixed(2)}% · HV252 D ${volatility.hv252?.dailyVol == null ? "N/A" : `${(volatility.hv252.dailyVol * 100).toFixed(2)}%`} · ${sigmaDistance == null ? "—" : `${sigmaDistance >= 0 ? "+" : ""}${sigmaDistance.toFixed(2)}σ ${sigmaZone}`} · ref ${fmtPrice(volatility.reference)}` : volatility?.status === "unavailable" ? "Volatilidade diária indisponível · aguardando resposta da Hyperliquid" : volatility?.status === "insufficient_history" ? `Histórico diário insuficiente (${volatility.observations ?? 0}/${volatility.required ?? 101} retornos)` : "Calculando zonas GARCH(1,1) e HV252…"}</span>{loading ? <div className="loading">Carregando candles da Hyperliquid…</div> : candles.length ? <MarketChart key={`${symbol}:${interval}`} candles={candles} symbol={symbol} interval={interval} zones={volatility} showGarch={showGarchZones} showHv={showHvZones} showVolumeAnomalies={showVolumeAnomalies} overlays={chartOverlays} showVwaps={showAnchoredVwaps} showPreviousLevels={showPreviousLevels} monochrome={monochromeChart} signals={chartSignals} breakoutSignals={chartBreakoutSignals} trendSignals={chartTrendSignals} vwapDeviationSignals={chartVwapDeviationSignals} riskRewardMode={riskRewardMode} riskRewardLevels={riskRewardLevels} onRiskRewardPoint={placeRiskRewardPoint} onRiskRewardLevelChange={changeRiskRewardLevel}/> : <div className="chartfallback">{candleError ? `Falha ao carregar candles: ${candleError}` : "Candles indisponíveis · aguardando resposta da API Hyperliquid"}</div>}</div>
+          <div className={`chartarea ${riskRewardMode ? "risk-reward-active" : riskRewardHasLevels ? "risk-reward-placed" : ""}`}><span className="chartlabel">{symbol} · {interval} · OHLCV PERP · HYPERLIQUID · HORÁRIO SÃO PAULO (UTC−3)</span><span className="zoneinfo">{volatility?.status === "ready" ? `GARCH D ${(volatility.garch!.dailyVol * 100).toFixed(2)}% · HV252 D ${volatility.hv252?.dailyVol == null ? "N/A" : `${(volatility.hv252.dailyVol * 100).toFixed(2)}%`} · ${sigmaDistance == null ? "—" : `${sigmaDistance >= 0 ? "+" : ""}${sigmaDistance.toFixed(2)}σ ${sigmaZone}`} · ref ${fmtPrice(volatility.reference)}` : volatility?.status === "unavailable" ? "Volatilidade diária indisponível · aguardando resposta da Hyperliquid" : volatility?.status === "insufficient_history" ? `Histórico diário insuficiente (${volatility.observations ?? 0}/${volatility.required ?? 101} retornos)` : "Calculando zonas GARCH(1,1) e HV252…"}</span>{loading ? <div className="loading">Carregando candles da Hyperliquid…</div> : candles.length ? <MarketChart key={`${symbol}:${interval}:${mainChartStyle}`} candles={candles} symbol={symbol} interval={interval} seriesStyle={mainChartStyle} zones={volatility} showGarch={showGarchZones} showHv={showHvZones} showVolumeAnomalies={showVolumeAnomalies} overlays={chartOverlays} showVwaps={showAnchoredVwaps} showPreviousLevels={showPreviousLevels} monochrome={monochromeChart} signals={chartSignals} breakoutSignals={chartBreakoutSignals} trendSignals={chartTrendSignals} vwapDeviationSignals={chartVwapDeviationSignals} riskRewardMode={riskRewardMode} riskRewardLevels={riskRewardLevels} onRiskRewardPoint={placeRiskRewardPoint} onRiskRewardLevelChange={changeRiskRewardLevel}/> : <div className="chartfallback">{candleError ? `Falha ao carregar candles: ${candleError}` : "Candles indisponíveis · aguardando resposta da API Hyperliquid"}</div>}</div>
           <div className="stats"><div className="stat"><div className="statlabel">MÁX. 24H · PERP</div><div className="statvalue mono">{fmtPrice(current?.high24h)}</div></div><div className="stat"><div className="statlabel">MÍN. 24H · PERP</div><div className="statvalue mono">{fmtPrice(current?.low24h)}</div></div><div className="stat"><div className="statlabel">VOLUME 24H · {nameOf(symbol)}</div><div className="statvalue mono">{fmtCompact(current?.volume24h)}</div></div><div className="stat"><div className="statlabel">PREÇO PERP</div><div className="statvalue mono">{fmtPrice(current?.price)}</div></div></div>
         </section>
+
+      <div className="perpetual-secondary-grid" aria-label="Gráficos auxiliares">
+        {miniSymbols.map((miniSymbol, index) => <PerpetualMiniChart key={index} symbol={miniSymbol} onSymbolChange={next => setMiniSymbols(current => current.map((value, itemIndex) => itemIndex === index ? next : value))} snapshot={markets[miniSymbol]} visibility={miniChartVisibility} signalParams={miniSignalParams} seriesStyle={mainChartStyle}/>) }
+      </div>
 
       <div className="bottomgrid" id="flow">
         <section className="panel"><div className="panelhead"><span className="paneltitle">Times & Trades · Hyperliquid</span><span className={`badge ${tradeSources["Hyperliquid"] === "live" ? "good" : ""}`}>{(tradeSources["Hyperliquid"] ?? "connecting").toUpperCase()}</span></div>          <div className="tape"><div className="taperow header"><span>HORA · UTC−3</span><span>PREÇO</span><span>QTD. / VALOR</span><span>LADO AGRESSOR</span><span>ORIGEM</span></div>
@@ -576,7 +576,7 @@ export default function Terminal() {
         </section>
 
         <section className="panel" id="data"><div className="panelhead"><span className="paneltitle">Fluxo observado</span><Database size={13} color="#8794a2"/></div>
-          <div className="coverage"><div className="coverrow"><span>CVD PERP · AMOSTRA VISÍVEL</span><strong className={`mono ${cvd >= 0 ? "pos" : "neg"}`}>{cvd >= 0 ? "+" : ""}{cvd.toFixed(5)} {nameOf(symbol)}</strong></div><div className="coverrow"><span>Agressão compradora · Hyperliquid</span><span className="mono pos">{buyVolume.toFixed(4)}</span></div><div className="coverrow"><span>Agressão vendedora · Hyperliquid</span><span className="mono neg">{sellVolume.toFixed(4)}</span></div><div className="coveragebar"><div style={{ width: `${coverage}%` }}/></div><div className="coverrow"><span>Trades visíveis</span><span className="mono">{trades.length} / 60</span></div><div className="coverrow"><span>Fonte</span><span className={`mono ${tradeSources["Hyperliquid"] === "live" ? "pos" : "neg"}`}>{(tradeSources["Hyperliquid"] ?? "connecting").toUpperCase()}</span></div><div className="coverrow"><span>Último trade</span><span className="mono">{trades[0]?.time ? fmtTime(trades[0].time) : "—"}</span></div><div className="footnote">Amostra recente do contrato perpétuo Hyperliquid selecionado. CVD usa o lado agressor informado pela exchange; não representa o fluxo de todo o mercado.</div><hr style={{ border: 0, borderTop: "1px solid #202833", margin: "9px 0" }}/><div className="coverrow"><span>Sentimento · Fear & Greed</span><strong className="mono" style={{ color: fear?.value != null ? "#d5c080" : "#8996a5" }}>{fear?.value != null ? `${fear.value} · ${fear.label}` : "Indisponível"}</strong></div><div className="coverrow"><span>Mercado</span><span className="mono">Perpétuo USD · Hyperliquid</span></div><div className="coverrow"><span>Preço de referência perpétuo</span><span className="mono">{fmtPrice(current?.price)}</span></div><div className="footnote">{book?.status === "live" ? `Book recebido ${fmtTime(book.receivedAt)} · ${book.eventTime ? `${Math.max(0, book.receivedAt-book.eventTime)} ms de latência` : "sem timestamp da exchange"}` : "Book aguardando atualização"}</div></div>
+          <div className="coverage"><div className="coverrow"><span>CVD PERP · AMOSTRA VISÍVEL</span><strong className={`mono ${cvd >= 0 ? "pos" : "neg"}`}>{cvd >= 0 ? "+" : ""}{cvd.toFixed(5)} {nameOf(symbol)}</strong></div><div className="coverrow"><span>Agressão compradora · Hyperliquid</span><span className="mono pos">{buyVolume.toFixed(4)}</span></div><div className="coverrow"><span>Agressão vendedora · Hyperliquid</span><span className="mono neg">{sellVolume.toFixed(4)}</span></div><div className="coveragebar"><div style={{ width: `${coverage}%` }}/></div><div className="coverrow"><span>Trades visíveis</span><span className="mono">{trades.length} / 60</span></div><div className="coverrow"><span>Fonte</span><span className={`mono ${tradeSources["Hyperliquid"] === "live" ? "pos" : "neg"}`}>{(tradeSources["Hyperliquid"] ?? "connecting").toUpperCase()}</span></div><div className="coverrow"><span>Último trade</span><span className="mono">{trades[0]?.time ? fmtTime(trades[0].time) : "—"}</span></div><div className="footnote">Amostra recente do contrato perpétuo Hyperliquid selecionado. CVD usa o lado agressor informado pela exchange; não representa o fluxo de todo o mercado.</div><hr style={{ border: 0, borderTop: "1px solid #202833", margin: "9px 0" }}/><div className="coverrow"><span>Sentimento · Fear & Greed</span><strong className="mono" style={{ color: fear?.value != null ? "#d5c080" : "#8996a5" }}>{fear?.value != null ? `${fear.value} · ${fear.label}` : "Indisponível"}</strong></div><div className="coverrow"><span>Mercado</span><span className="mono">Perpétuo USD · Hyperliquid</span></div><div className="coverrow"><span>Preço de referência perpétuo</span><span className="mono">{fmtPrice(current?.price)}</span></div></div>
         </section>
       </div>
 
@@ -585,22 +585,6 @@ export default function Terminal() {
 
 
         <aside className="rightstack">
-          <section className="panel"><div className="panelhead"><span className="paneltitle">Order book perpétuo · Hyperliquid</span><span className={`badge ${book?.status === "live" ? "good" : ""}`}>{liveBookSources}/1 FONTE</span></div>
-            <div className="booksummary"><div><span>GAP INDICATIVO · MELHOR BID/ASK</span><strong className="mono">{book ? fmtPrice(book.spread, 4) : "—"}</strong></div><div style={{ textAlign: "right" }}><span>IMBALANCE</span><strong className={`mono ${book ? directionClass(book.imbalance) : ""}`}>{book ? `${book.imbalance >= 0 ? "+" : ""}${book.imbalance.toFixed(2)}` : "—"}</strong></div></div>
-            <div className="book-liquidity"><span>PROFUNDIDADE ATÉ ±0,1%<strong className="mono"><i className="pos">BID ${fmtCompact(book?.liquidityBands?.["bid0.1%"] ?? null)}</i><i className="neg">ASK ${fmtCompact(book?.liquidityBands?.["ask0.1%"] ?? null)}</i></strong></span><span>PROFUNDIDADE ATÉ ±0,5%<strong className="mono"><i className="pos">BID ${fmtCompact(book?.liquidityBands?.["bid0.5%"] ?? null)}</i><i className="neg">ASK ${fmtCompact(book?.liquidityBands?.["ask0.5%"] ?? null)}</i></strong></span></div>
-            <div className="bookfilters"><label>Filtro mínimo<select value={showAllBookLevels ? "all" : String(bookThreshold)} onChange={event => { const value = event.target.value; setShowAllBookLevels(value === "all"); if (value !== "all") setBookThreshold(Number(value)); }}><option value="all">Todos os níveis</option><option value="10000">10 mil USD</option><option value="50000">50 mil USD</option><option value="100000">100 mil USD</option><option value="250000">250 mil USD</option><option value="500000">500 mil USD</option></select></label><span>Valor visível = preço × quantidade</span></div>
-            <div className="depthbook">
-              <div className="depthbook-head"><span>QTD. COMPRA</span><span>TOTAL</span><span>COMPRA</span><span>VENDA</span><span>TOTAL</span><span>QTD. VENDA</span></div>
-              <div className="depthbook-grid">
-                <div className="depthbook-side left">{visibleBids.map((level, index) => <div className="depthbook-row" key={`b${index}`} title={`Fontes: ${(level.sources ?? []).join(", ")}`}><span className="book-qty mono">{fmtCompact(level.quantity)}</span><span className="book-total mono">{fmtCompact(cumulativeBids[index])}</span><span className="book-price mono pos">{fmtPrice(level.price, 2)}</span><span className="book-bar bid" style={{ "--book-depth": `${Math.min(100, (level.price * level.quantity / bookMaxNotional) * 100)}%` } as React.CSSProperties}/></div>)}{visibleBids.length === 0 && <div className="bookempty">Sem ofertas de compra nesta amostra.</div>}</div>
-                <div className="depthbook-side right">{visibleAsks.map((level, index) => <div className="depthbook-row" key={`a${index}`} title={`Fontes: ${(level.sources ?? []).join(", ")}`}><span className="book-price mono neg">{fmtPrice(level.price, 2)}</span><span className="book-bar ask" style={{ "--book-depth": `${Math.min(100, (level.price * level.quantity / bookMaxNotional) * 100)}%` } as React.CSSProperties}/><span className="book-total mono">{fmtCompact(cumulativeAsks[index])}</span><span className="book-qty mono">{fmtCompact(level.quantity)}</span></div>)}{visibleAsks.length === 0 && <div className="bookempty">Sem ofertas de venda nesta amostra.</div>}</div>
-              </div>
-              <div className="depthbook-mid"><span className="mono pos">{bestBid != null ? fmtPrice(bestBid, 2) : "—"}</span><span>{book && bestBid != null && bestAsk != null ? `GAP ${fmtPrice(book.spread, 4)}` : "CONECTANDO"}</span><span className="mono neg">{bestAsk != null ? fmtPrice(bestAsk, 2) : "—"}</span></div>
-              <div className="depthbook-foot">HYPERLIQUID PERP · PROFUNDIDADE OBSERVADA</div>
-            </div>
-            <div className="dataerror">Book indicativo: o gap pode ser negativo entre corretoras e não representa arbitragem executável. Cada nível mostra as fontes ao passar o cursor; USD.</div>
-          </section>
-
           <section className="panel" id="reversal-signals"><div className="panelhead"><span className="paneltitle">Reversão · {nameOf(symbol)}</span><span className={`badge ${latestReversal?.direction === "BUY" ? "good" : latestReversal?.direction === "SELL" ? "neg" : ""}`}>{latestReversal ? `ÚLTIMO ${latestReversal.direction}` : "SEM SINAL"}</span></div>
             <div className="reversal-body">
               {reversalError ? <div className="loading">Sinais de reversão indisponíveis no momento.</div> : latestReversal ? <><div className={`reversal-score ${latestReversal.direction === "BUY" ? "pos" : "neg"}`}><strong>{latestReversal.direction}</strong><span>{latestReversal.strength.toUpperCase()} · {latestReversal.score}/100</span></div><div className="reversal-description">{latestReversal.pattern} · {latestReversal.source} · {latestReversal.sigma.toFixed(1)}σ</div><div className="reversal-description">Banda {fmtPrice(latestReversal.bandPrice)} · candle {fmtTime(latestReversal.time * 1000)}</div></> : reversalCandidate ? <><div className="reversal-score muted"><strong>{reversalCandidate.direction} · NÃO VALIDADO</strong><span>{reversalCandidate.strength.toUpperCase()} · {reversalCandidate.score}/100</span></div><div className="reversal-description">{reversalCandidate.suppressedByCooldown ? `Bloqueado pelo cooldown de ${cooldownCandles} candles` : `Score abaixo do mínimo ou sinal preliminar · ${reversalCandidate.pattern}`}</div></> : <div className="loading compact">Aguardando toque em banda ≥{minSigma.toFixed(1)}σ e rejeição confirmada por candle fechado.</div>}

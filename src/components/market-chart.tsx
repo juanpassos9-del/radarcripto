@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { CandlestickSeries, ColorType, createChart, createSeriesMarkers, CrosshairMode, HistogramSeries, LineSeries, LineStyle, TickMarkType, type CreatePriceLineOptions, type IPriceLine, type ISeriesApi, type ISeriesMarkersPluginApi, type Time, type UTCTimestamp } from "lightweight-charts";
+import { CandlestickSeries, ColorType, createChart, createSeriesMarkers, CrosshairMode, HistogramSeries, LineSeries, LineStyle, TickMarkType, type CreatePriceLineOptions, type IPriceLine, type IPaneApi, type ISeriesApi, type ISeriesMarkersPluginApi, type Time, type UTCTimestamp } from "lightweight-charts";
 import type { BreakoutSignal, Candle, ChartOverlays, ReversalSignal, TrendSignal, VolatilityZones, VwapDeviationSignal } from "@/lib/market";
 
 const CHART_TIME_ZONE = "America/Sao_Paulo";
@@ -29,7 +29,7 @@ type RiskRewardLevel = keyof RiskRewardLevels;
 type RiskRewardLine = RiskRewardLevel | "target1" | "target2";
 type TrendDiamond = { id: string; x: number; y: number; color: string; direction: "BUY" | "SELL" };
 
-export default function MarketChart({ candles, symbol, interval, zones, showGarch, showHv, showVolumeAnomalies, overlays, showVwaps, showPreviousLevels, monochrome = false, signals, breakoutSignals, trendSignals = [], vwapDeviationSignals = [], riskRewardMode = false, riskRewardLevels, onRiskRewardPoint, onRiskRewardLevelChange }: { candles: Candle[]; symbol: string; interval: string; zones: VolatilityZones | null; showGarch: boolean; showHv: boolean; showVolumeAnomalies: boolean; overlays: ChartOverlays | null; showVwaps: boolean; showPreviousLevels: boolean; monochrome?: boolean; signals: ReversalSignal[]; breakoutSignals: BreakoutSignal[]; trendSignals?: TrendSignal[]; vwapDeviationSignals?: VwapDeviationSignal[]; riskRewardMode?: boolean; riskRewardLevels?: RiskRewardLevels; onRiskRewardPoint?: (price: number) => void; onRiskRewardLevelChange?: (level: RiskRewardLevel, price: number) => void }) {
+export default function MarketChart({ candles, symbol, interval, zones, showGarch, showHv, showVolumeAnomalies, overlays, showVwaps, showPreviousLevels, monochrome = false, seriesStyle = "candles", signals, breakoutSignals, trendSignals = [], vwapDeviationSignals = [], riskRewardMode = false, riskRewardLevels, onRiskRewardPoint, onRiskRewardLevelChange }: { candles: Candle[]; symbol: string; interval: string; zones: VolatilityZones | null; showGarch: boolean; showHv: boolean; showVolumeAnomalies: boolean; overlays: ChartOverlays | null; showVwaps: boolean; showPreviousLevels: boolean; monochrome?: boolean; seriesStyle?: "candles" | "line"; signals: ReversalSignal[]; breakoutSignals: BreakoutSignal[]; trendSignals?: TrendSignal[]; vwapDeviationSignals?: VwapDeviationSignal[]; riskRewardMode?: boolean; riskRewardLevels?: RiskRewardLevels; onRiskRewardPoint?: (price: number) => void; onRiskRewardLevelChange?: (level: RiskRewardLevel, price: number) => void }) {
   const host = useRef<HTMLDivElement>(null);
   const hasMultipleCandles = candles.length >= 2;
   const firstCandleTime = candles[0]?.time;
@@ -37,7 +37,7 @@ export default function MarketChart({ candles, symbol, interval, zones, showGarc
   const chartRef = useRef<ReturnType<typeof createChart> | null>(null);
   const candleRef = useRef<ReturnType<ReturnType<typeof createChart>["addSeries"]> | null>(null);
   const volumeRef = useRef<ReturnType<ReturnType<typeof createChart>["addSeries"]> | null>(null);
-  const renderedDataRef = useRef<{ key: string; first: number; last: number; length: number; anomalies: boolean } | null>(null);
+  const renderedDataRef = useRef<{ chart: ReturnType<typeof createChart>; key: string; first: number; last: number; length: number; anomalies: boolean } | null>(null);
   const zoneSeriesRef = useRef<ISeriesApi<"Line">[]>([]);
   const referenceSeriesRef = useRef<ISeriesApi<"Line">[]>([]);
   const markersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
@@ -50,6 +50,9 @@ export default function MarketChart({ candles, symbol, interval, zones, showGarc
 
   useEffect(() => {
     if (!host.current) return;
+    // A new chart instance has no series data, even if React preserves refs
+    // across a development Strict Mode effect teardown/setup cycle.
+    renderedDataRef.current = null;
     const chart = createChart(host.current, {
       width: host.current.clientWidth, height: host.current.clientHeight,
       layout: { background: { type: ColorType.Solid, color: "#0d1219" }, textColor: "#778596", fontFamily: "DM Mono, monospace", fontSize: 10 },
@@ -57,15 +60,28 @@ export default function MarketChart({ candles, symbol, interval, zones, showGarc
       grid: { vertLines: { color: "#17202a" }, horzLines: { color: "#17202a" } },
       crosshair: { mode: CrosshairMode.Normal }, rightPriceScale: { borderColor: "#27313c", scaleMargins: { top: 0.08, bottom: 0.2 } }, timeScale: { borderColor: "#27313c", timeVisible: true, secondsVisible: false, rightOffset: 16, tickMarkFormatter: formatChartTick },
     });
-    const candle = chart.addSeries(CandlestickSeries, { upColor: "#44d49a", downColor: "#ff667c", borderUpColor: "#44d49a", borderDownColor: "#ff667c", wickUpColor: "#44d49a", wickDownColor: "#ff667c", priceLineColor: "rgba(255, 255, 255, 0.42)", priceLineStyle: LineStyle.Dashed, priceLineWidth: 1 });
+    const candle = seriesStyle === "line"
+      ? chart.addSeries(LineSeries, { color: monochrome ? "#e7edf5" : "#66c8ff", lineWidth: 2, priceLineColor: "rgba(255, 255, 255, 0.42)", priceLineStyle: LineStyle.Dashed, priceLineWidth: 1, crosshairMarkerVisible: true })
+      : chart.addSeries(CandlestickSeries, { upColor: "#44d49a", downColor: "#ff667c", borderUpColor: "#44d49a", borderDownColor: "#ff667c", wickUpColor: "#44d49a", wickDownColor: "#ff667c", priceLineColor: "rgba(255, 255, 255, 0.42)", priceLineStyle: LineStyle.Dashed, priceLineWidth: 1 });
     const volume = chart.addSeries(HistogramSeries, { priceFormat: { type: "volume" }, priceScaleId: "volume" });
     markersRef.current = createSeriesMarkers(candle, []);
     chart.priceScale("volume").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 }, visible: false });
     chartRef.current = chart; candleRef.current = candle; volumeRef.current = volume;
     const observer = new ResizeObserver(entries => { const rect = entries[0]?.contentRect; if (rect) chart.applyOptions({ width: rect.width, height: rect.height }); });
     observer.observe(host.current);
-    return () => { observer.disconnect(); markersRef.current?.detach(); markersRef.current = null; chart.remove(); chartRef.current = null; };
-  }, []);
+    return () => {
+      observer.disconnect();
+      markersRef.current?.detach();
+      markersRef.current = null;
+      if (chartRef.current === chart) {
+        renderedDataRef.current = null;
+        chartRef.current = null;
+        candleRef.current = null;
+        volumeRef.current = null;
+      }
+      chart.remove();
+    };
+  }, [seriesStyle, monochrome]);
 
   useEffect(() => {
     const reversalMarkers = signals.map(signal => ({
@@ -98,7 +114,7 @@ export default function MarketChart({ candles, symbol, interval, zones, showGarc
       size: 1,
     }));
     markersRef.current?.setMarkers([...reversalMarkers, ...breakoutMarkers, ...vwapDeviationMarkers].sort((a, b) => Number(a.time) - Number(b.time)));
-  }, [signals, breakoutSignals, vwapDeviationSignals]);
+  }, [signals, breakoutSignals, vwapDeviationSignals, symbol, interval]);
 
   useEffect(() => {
     const chart = chartRef.current;
@@ -228,9 +244,10 @@ export default function MarketChart({ candles, symbol, interval, zones, showGarc
   }, [riskRewardLevels]);
 
   useEffect(() => {
+    const chart = chartRef.current;
     const candleSeries = candleRef.current as { setData: (data: unknown[]) => void; update: (data: unknown) => void } | null;
     const volumeSeries = volumeRef.current as { setData: (data: unknown[]) => void; update: (data: unknown) => void } | null;
-    if (!candleSeries || !volumeSeries || candles.length === 0) return;
+    if (!chart || !candleSeries || !volumeSeries || candles.length === 0) return;
     const mapCandle = (c: Candle, index: number) => {
       const previous = candles.slice(Math.max(0, index - 20), index);
       const averageVolume = previous.length === 20 ? previous.reduce((sum, item) => sum + item.volume, 0) / 20 : null;
@@ -239,15 +256,17 @@ export default function MarketChart({ candles, symbol, interval, zones, showGarc
       const bullish = c.close >= c.open;
       const color = bullish ? (anomaly ? "#7affc4" : "#44d49a") : (anomaly ? "#ff9a58" : "#ff667c");
       return {
-        candle: { time: c.time as UTCTimestamp, open: c.open, high: c.high, low: c.low, close: c.close, color, borderColor: color, wickColor: color },
+        candle: seriesStyle === "line"
+          ? { time: c.time as UTCTimestamp, value: c.close, color: monochrome ? "#e7edf5" : "#66c8ff" }
+          : { time: c.time as UTCTimestamp, open: c.open, high: c.high, low: c.low, close: c.close, color, borderColor: color, wickColor: color },
         volume: { time: c.time as UTCTimestamp, value: c.volume, color: bullish ? (anomaly ? "#44d49a" : "#44d49a35") : (anomaly ? "#ff667c" : "#ff667c35") },
       };
     };
-    const key = `${symbol}:${interval}`;
+    const key = `${symbol}:${interval}:${seriesStyle}`;
     const first = candles[0].time;
     const last = candles[candles.length - 1].time;
     const previous = renderedDataRef.current;
-    const reset = !previous || previous.key !== key || previous.first !== first || previous.anomalies !== showVolumeAnomalies || candles.length < previous.length || candles.length > previous.length + 1;
+    const reset = !previous || previous.chart !== chart || previous.key !== key || previous.first !== first || previous.anomalies !== showVolumeAnomalies || candles.length < previous.length || candles.length > previous.length + 1;
     if (reset) {
       const mapped = candles.map(mapCandle);
       candleSeries.setData(mapped.map(item => item.candle));
@@ -262,8 +281,8 @@ export default function MarketChart({ candles, symbol, interval, zones, showGarc
       candleSeries.setData(mapped.map(item => item.candle));
       volumeSeries.setData(mapped.map(item => item.volume));
     }
-    renderedDataRef.current = { key, first, last, length: candles.length, anomalies: showVolumeAnomalies };
-  }, [candles, symbol, interval, showVolumeAnomalies]);
+    renderedDataRef.current = { chart, key, first, last, length: candles.length, anomalies: showVolumeAnomalies };
+  }, [candles, symbol, interval, showVolumeAnomalies, seriesStyle, monochrome]);
 
   useEffect(() => {
     const chart = chartRef.current;
