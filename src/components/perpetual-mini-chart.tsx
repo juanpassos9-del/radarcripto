@@ -8,7 +8,7 @@ const instruments = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "ADA
 const emptySignals: never[] = [];
 const assetName = (asset: string) => asset.replace("USDT", "");
 
-type Visibility = { garch: boolean; hv: boolean; volume: boolean; vwaps: boolean; previous: boolean; monochrome: boolean; reversal: boolean; breakout: boolean; trend: boolean; dv: boolean };
+type Visibility = { garch: boolean; hv: boolean; volume: boolean; vwaps: boolean; previous: boolean; profile: boolean; monochrome: boolean; reversal: boolean; breakout: boolean; trend: boolean; dv: boolean };
 
 type SignalParams = { minSigma: number; touchTolerancePct: number; minReversalScore: number; cooldownCandles: number; buyEnabled: boolean; sellEnabled: boolean; garchSignalEnabled: boolean; hvSignalEnabled: boolean; volumeFilterEnabled: boolean; breakoutPercentile: number; breakoutVolumeMultiple: number; breakoutAtrMultiple: number; breakoutBuyEnabled: boolean; breakoutSellEnabled: boolean; dvVolumeHigh: number; dvVolumeLow: number; dvSpreadWide: number; dvSpreadNarrow: number; dvCloseExtreme: number; dvAveragePeriods: number };
 
@@ -136,7 +136,7 @@ export default function PerpetualMiniChart({ symbol, onSymbolChange, snapshot, v
     </header>
     <div className="perpetual-mini-chartarea">
       <span className="perpetual-mini-label">{assetName(symbol)} · {interval} · HYPERLIQUID PERP · Indicadores e sinais do terminal</span>
-      {loading && !candles.length ? <div className="loading">Carregando histórico…</div> : candles.length ? <MarketChart key={`${symbol}:${interval}:${seriesStyle}`} candles={candles} symbol={symbol} interval={interval} seriesStyle={seriesStyle} zones={zones} showGarch={visibility.garch} showHv={visibility.hv} showVolumeAnomalies={visibility.volume} overlays={overlays} showVwaps={visibility.vwaps} showPreviousLevels={visibility.previous} monochrome={visibility.monochrome} signals={reversalSignals} breakoutSignals={breakoutSignals} trendSignals={trendSignals} vwapDeviationSignals={dvSignals} riskRewardMode={riskRewardMode} riskRewardLevels={riskRewardLevels} onRiskRewardPoint={setRiskPoint} onRiskRewardLevelChange={setRiskLevel}/> : <div className="chartfallback">Candles indisponíveis para este ativo.</div>}
+      {loading && !candles.length ? <div className="loading">Carregando histórico…</div> : candles.length ? <MarketChart key={`${symbol}:${interval}:${seriesStyle}`} candles={candles} symbol={symbol} interval={interval} seriesStyle={seriesStyle} zones={zones} showGarch={visibility.garch} showHv={visibility.hv} showVolumeAnomalies={visibility.volume} overlays={overlays} showVwaps={visibility.vwaps} showPreviousLevels={visibility.previous} showSessionVolumeProfile={visibility.profile} monochrome={visibility.monochrome} signals={reversalSignals} breakoutSignals={breakoutSignals} trendSignals={trendSignals} vwapDeviationSignals={dvSignals} riskRewardMode={riskRewardMode} riskRewardLevels={riskRewardLevels} onRiskRewardPoint={setRiskPoint} onRiskRewardLevelChange={setRiskLevel}/> : <div className="chartfallback">Candles indisponíveis para este ativo.</div>}
     </div>
   </section>;
 }

@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CandlestickSeries, ColorType, createChart, createSeriesMarkers, CrosshairMode, HistogramSeries, LineSeries, LineStyle, TickMarkType, type CreatePriceLineOptions, type IPriceLine, type IPaneApi, type ISeriesApi, type ISeriesMarkersPluginApi, type Time, type UTCTimestamp } from "lightweight-charts";
 import type { BreakoutSignal, Candle, ChartOverlays, ReversalSignal, TrendSignal, VolatilityZones, VwapDeviationSignal } from "@/lib/market";
 
@@ -28,8 +28,50 @@ export type RiskRewardLevels = { entry: number | null; stop: number | null };
 type RiskRewardLevel = keyof RiskRewardLevels;
 type RiskRewardLine = RiskRewardLevel | "target1" | "target2";
 type TrendDiamond = { id: string; x: number; y: number; color: string; direction: "BUY" | "SELL" };
+type SessionProfileBin = { low: number; high: number; volume: number };
+type SessionVolumeProfile = { bins: SessionProfileBin[]; val: number; vah: number; hvns: number[] };
 
-export default function MarketChart({ candles, symbol, interval, zones, showGarch, showHv, showVolumeAnomalies, overlays, showVwaps, showPreviousLevels, monochrome = false, seriesStyle = "candles", signals, breakoutSignals, trendSignals = [], vwapDeviationSignals = [], riskRewardMode = false, riskRewardLevels, onRiskRewardPoint, onRiskRewardLevelChange }: { candles: Candle[]; symbol: string; interval: string; zones: VolatilityZones | null; showGarch: boolean; showHv: boolean; showVolumeAnomalies: boolean; overlays: ChartOverlays | null; showVwaps: boolean; showPreviousLevels: boolean; monochrome?: boolean; seriesStyle?: "candles" | "line"; signals: ReversalSignal[]; breakoutSignals: BreakoutSignal[]; trendSignals?: TrendSignal[]; vwapDeviationSignals?: VwapDeviationSignal[]; riskRewardMode?: boolean; riskRewardLevels?: RiskRewardLevels; onRiskRewardPoint?: (price: number) => void; onRiskRewardLevelChange?: (level: RiskRewardLevel, price: number) => void }) {
+function buildSessionVolumeProfile(candles: Candle[]): SessionVolumeProfile | null {
+  if (!candles.length) return null;
+  const last = new Date(candles[candles.length - 1].time * 1000);
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: CHART_TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(last);
+  const part = (type: string) => parts.find(item => item.type === type)?.value ?? "";
+  const sessionStart = Date.parse(`${part("year")}-${part("month")}-${part("day")}T00:00:00-03:00`) / 1000;
+  const sessionCandles = candles.filter(item => item.time >= sessionStart && item.high >= item.low && item.volume > 0);
+  if (!sessionCandles.length) return null;
+  let min = Math.min(...sessionCandles.map(item => item.low));
+  let max = Math.max(...sessionCandles.map(item => item.high));
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return null;
+  if (max <= min) { const padding = Math.max(Math.abs(max) * 0.00001, 0.0000001); min -= padding; max += padding; }
+  const count = 48;
+  const step = (max - min) / count;
+  const volumes = Array.from({ length: count }, () => 0);
+  for (const candle of sessionCandles) {
+    const lowIndex = Math.max(0, Math.min(count - 1, Math.floor((candle.low - min) / step)));
+    const highIndex = Math.max(lowIndex, Math.min(count - 1, Math.floor((candle.high - min) / step)));
+    const slots = highIndex - lowIndex + 1;
+    const share = candle.volume / slots;
+    for (let index = lowIndex; index <= highIndex; index++) volumes[index] += share;
+  }
+  const bins = volumes.map((volume, index) => ({ low: min + index * step, high: min + (index + 1) * step, volume }));
+  const total = volumes.reduce((sum, value) => sum + value, 0);
+  const poc = volumes.indexOf(Math.max(...volumes));
+  let lower = poc; let upper = poc; let included = volumes[poc] ?? 0;
+  while (included < total * 0.7 && (lower > 0 || upper < count - 1)) {
+    const below = lower > 0 ? volumes[lower - 1] : -1;
+    const above = upper < count - 1 ? volumes[upper + 1] : -1;
+    if (above > below) { upper++; included += volumes[upper]; }
+    else { lower--; included += volumes[lower]; }
+  }
+  const peak = Math.max(...volumes);
+  const hvns = volumes.flatMap((volume, index) => volume >= peak * 0.55 && volume >= (volumes[index - 1] ?? -1) && volume >= (volumes[index + 1] ?? -1) ? [index] : [])
+    .sort((a, b) => volumes[b] - volumes[a])
+    .reduce<number[]>((selected, index) => selected.some(other => Math.abs(other - index) < 3) ? selected : [...selected, index], [])
+    .slice(0, 3);
+  return { bins, val: bins[lower].low, vah: bins[upper].high, hvns };
+}
+
+export default function MarketChart({ candles, symbol, interval, zones, showGarch, showHv, showVolumeAnomalies, overlays, showVwaps, showPreviousLevels, showSessionVolumeProfile = false, monochrome = false, seriesStyle = "candles", signals, breakoutSignals, trendSignals = [], vwapDeviationSignals = [], riskRewardMode = false, riskRewardLevels, onRiskRewardPoint, onRiskRewardLevelChange }: { candles: Candle[]; symbol: string; interval: string; zones: VolatilityZones | null; showGarch: boolean; showHv: boolean; showVolumeAnomalies: boolean; overlays: ChartOverlays | null; showVwaps: boolean; showPreviousLevels: boolean; showSessionVolumeProfile?: boolean; monochrome?: boolean; seriesStyle?: "candles" | "line"; signals: ReversalSignal[]; breakoutSignals: BreakoutSignal[]; trendSignals?: TrendSignal[]; vwapDeviationSignals?: VwapDeviationSignal[]; riskRewardMode?: boolean; riskRewardLevels?: RiskRewardLevels; onRiskRewardPoint?: (price: number) => void; onRiskRewardLevelChange?: (level: RiskRewardLevel, price: number) => void }) {
   const host = useRef<HTMLDivElement>(null);
   const hasMultipleCandles = candles.length >= 2;
   const firstCandleTime = candles[0]?.time;
@@ -42,6 +84,11 @@ export default function MarketChart({ candles, symbol, interval, zones, showGarc
   const referenceSeriesRef = useRef<ISeriesApi<"Line">[]>([]);
   const markersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const [trendDiamonds, setTrendDiamonds] = useState<TrendDiamond[]>([]);
+  const sessionVolumeProfile = useMemo(() => showSessionVolumeProfile ? buildSessionVolumeProfile(candles) : null, [candles, showSessionVolumeProfile]);
+  const sessionVolumeProfileRef = useRef(sessionVolumeProfile);
+  const drawSessionProfileRef = useRef<() => void>(() => {});
+  sessionVolumeProfileRef.current = sessionVolumeProfile;
+  const sessionProfileLinesRef = useRef<IPriceLine[]>([]);
   const riskRewardLinesRef = useRef<Partial<Record<RiskRewardLine, IPriceLine>>>({});
   const riskRewardLevelsRef = useRef<RiskRewardLevels | undefined>(riskRewardLevels);
   const onRiskRewardLevelChangeRef = useRef(onRiskRewardLevelChange);
@@ -66,6 +113,7 @@ export default function MarketChart({ candles, symbol, interval, zones, showGarc
     const volume = chart.addSeries(HistogramSeries, { priceFormat: { type: "volume" }, priceScaleId: "volume" });
     markersRef.current = createSeriesMarkers(candle, []);
     chart.priceScale("volume").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 }, visible: false });
+    sessionProfileLinesRef.current = [];
     chartRef.current = chart; candleRef.current = candle; volumeRef.current = volume;
     const observer = new ResizeObserver(entries => { const rect = entries[0]?.contentRect; if (rect) chart.applyOptions({ width: rect.width, height: rect.height }); });
     observer.observe(host.current);
@@ -115,6 +163,91 @@ export default function MarketChart({ candles, symbol, interval, zones, showGarc
     }));
     markersRef.current?.setMarkers([...reversalMarkers, ...breakoutMarkers, ...vwapDeviationMarkers].sort((a, b) => Number(a.time) - Number(b.time)));
   }, [signals, breakoutSignals, vwapDeviationSignals, symbol, interval]);
+
+  useEffect(() => {
+    const series = candleRef.current as { createPriceLine: (options: CreatePriceLineOptions) => IPriceLine; removePriceLine: (line: IPriceLine) => void } | null;
+    if (!series) return;
+    for (const line of sessionProfileLinesRef.current) series.removePriceLine(line);
+    sessionProfileLinesRef.current = [];
+    if (!showSessionVolumeProfile || !sessionVolumeProfile) return;
+    sessionProfileLinesRef.current = [
+      series.createPriceLine({ price: sessionVolumeProfile.val, color: "#bd82ff", lineWidth: 2, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: "VP VAL" }),
+      series.createPriceLine({ price: sessionVolumeProfile.vah, color: "#28d6c5", lineWidth: 2, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: "VP VAH" }),
+    ];
+  }, [showSessionVolumeProfile, sessionVolumeProfile, seriesStyle, monochrome]);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    const series = candleRef.current as { priceToCoordinate: (price: number) => number | null } | null;
+    const hostElement = host.current;
+    if (!chart || !series || !hostElement) return;
+    const canvas = document.createElement("canvas");
+    canvas.setAttribute("aria-hidden", "true");
+    Object.assign(canvas.style, { position: "absolute", inset: "0", width: "100%", height: "100%", pointerEvents: "none", zIndex: "1" });
+    hostElement.style.position = "relative";
+    hostElement.appendChild(canvas);
+    let frame = 0;
+    const draw = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const width = hostElement.clientWidth;
+        const height = hostElement.clientHeight;
+        const ratio = window.devicePixelRatio || 1;
+        canvas.width = Math.max(1, Math.floor(width * ratio));
+        canvas.height = Math.max(1, Math.floor(height * ratio));
+        const context = canvas.getContext("2d");
+        if (!context) return;
+        context.setTransform(ratio, 0, 0, ratio, 0, 0);
+        context.clearRect(0, 0, width, height);
+        const profile = sessionVolumeProfileRef.current;
+        if (!showSessionVolumeProfile || !profile) return;
+        const plotWidth = Math.min(chart.timeScale().width(), width - 48);
+        const profileWidth = Math.min(92, Math.max(48, plotWidth * 0.28));
+        const right = plotWidth - 3;
+        const peak = Math.max(...profile.bins.map(bin => bin.volume), 1);
+        const hvnSet = new Set(profile.hvns);
+        profile.bins.forEach((bin, index) => {
+          const highY = series.priceToCoordinate(bin.high);
+          const lowY = series.priceToCoordinate(bin.low);
+          if (highY == null || lowY == null || lowY < 0 || highY > height * 0.82) return;
+          const barWidth = Math.max(1, profileWidth * bin.volume / peak);
+          const inValueArea = bin.low < profile.vah && bin.high > profile.val;
+          const isHvn = hvnSet.has(index);
+          context.fillStyle = isHvn ? "rgba(240,189,97,0.86)" : inValueArea ? "rgba(40,214,197,0.66)" : "rgba(77,155,255,0.38)";
+          context.fillRect(right - barWidth, highY, barWidth, Math.max(1, lowY - highY));
+        });
+        const levels = [
+          { price: profile.vah, label: "VAH", color: "#28d6c5" },
+          { price: profile.val, label: "VAL", color: "#bd82ff" },
+        ];
+        for (const level of levels) {
+          const y = series.priceToCoordinate(level.price);
+          if (y == null || y < 0 || y > height * 0.82) continue;
+          context.beginPath(); context.setLineDash([4, 4]); context.strokeStyle = `${level.color}bb`; context.lineWidth = 1;
+          context.moveTo(0, y); context.lineTo(Math.max(0, right - profileWidth - 8), y); context.stroke(); context.setLineDash([]);
+          context.font = "9px DM Mono, monospace"; context.fillStyle = level.color; context.fillText(level.label, 7, y - 3);
+        }
+      });
+    };
+    drawSessionProfileRef.current = draw;
+    draw();
+    chart.timeScale().subscribeVisibleLogicalRangeChange(draw);
+    hostElement.addEventListener("pointermove", draw);
+    hostElement.addEventListener("wheel", draw, { passive: true });
+    const resizeObserver = new ResizeObserver(draw);
+    resizeObserver.observe(hostElement);
+    return () => {
+      cancelAnimationFrame(frame);
+      chart.timeScale().unsubscribeVisibleLogicalRangeChange(draw);
+      hostElement.removeEventListener("pointermove", draw);
+      hostElement.removeEventListener("wheel", draw);
+      resizeObserver.disconnect();
+      drawSessionProfileRef.current = () => {};
+      canvas.remove();
+    };
+  }, [showSessionVolumeProfile, seriesStyle, monochrome]);
+
+  useEffect(() => { drawSessionProfileRef.current(); }, [sessionVolumeProfile]);
 
   useEffect(() => {
     const chart = chartRef.current;
