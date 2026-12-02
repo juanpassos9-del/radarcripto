@@ -491,12 +491,12 @@ export default function MarketChart({ candles, symbol, interval, zones, showGarc
     }
     if (matchingOverlays && showPreviousLevels) {
       const levels = [
-        { title: "D−1 Máx", value: matchingOverlays.previous.day.high, color: "#ff667c" },
-        { title: "D−1 Mín", value: matchingOverlays.previous.day.low, color: "#44d49a" },
-        { title: "S−1 Máx", value: matchingOverlays.previous.week.high, color: "#ff9a58" },
-        { title: "S−1 Mín", value: matchingOverlays.previous.week.low, color: "#28d6c5" },
-        { title: "M−1 Máx", value: matchingOverlays.previous.month.high, color: "#e86cff" },
-        { title: "M−1 Mín", value: matchingOverlays.previous.month.low, color: "#7aa2ff" },
+        { title: "D−1 Máx", value: matchingOverlays.previous.day.high, color: "#e5ef4a" },
+        { title: "D−1 Mín", value: matchingOverlays.previous.day.low, color: "#55c9f0" },
+        { title: "S−1 Máx", value: matchingOverlays.previous.week.high, color: "#ff9238" },
+        { title: "S−1 Mín", value: matchingOverlays.previous.week.low, color: "#1de0c6" },
+        { title: "M−1 Máx", value: matchingOverlays.previous.month.high, color: "#f05ccc" },
+        { title: "M−1 Mín", value: matchingOverlays.previous.month.low, color: "#b9e64f" },
       ];
       for (const level of levels) {
         if (level.value == null || !Number.isFinite(level.value)) continue;
