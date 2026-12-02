@@ -58,7 +58,7 @@ export default function MarketChart({ candles, symbol, interval, zones, showGarc
       layout: { background: { type: ColorType.Solid, color: "#0d1219" }, textColor: "#778596", fontFamily: "DM Mono, monospace", fontSize: 10 },
       localization: { locale: "pt-BR", timeFormatter: formatChartCrosshairTime },
       grid: { vertLines: { color: "#17202a" }, horzLines: { color: "#17202a" } },
-      crosshair: { mode: CrosshairMode.Normal }, rightPriceScale: { borderColor: "#27313c", scaleMargins: { top: 0.08, bottom: 0.2 } }, timeScale: { borderColor: "#27313c", timeVisible: true, secondsVisible: false, rightOffset: 16, tickMarkFormatter: formatChartTick },
+      crosshair: { mode: CrosshairMode.Normal }, rightPriceScale: { borderColor: "#27313c", scaleMargins: { top: 0.08, bottom: 0.2 } }, timeScale: { borderColor: "#27313c", timeVisible: true, secondsVisible: false, rightOffset: 26, tickMarkFormatter: formatChartTick },
     });
     const candle = seriesStyle === "line"
       ? chart.addSeries(LineSeries, { color: monochrome ? "#e7edf5" : "#66c8ff", lineWidth: 2, priceLineColor: "rgba(255, 255, 255, 0.42)", priceLineStyle: LineStyle.Dashed, priceLineWidth: 1, crosshairMarkerVisible: true })
