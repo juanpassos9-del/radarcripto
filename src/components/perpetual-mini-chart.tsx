@@ -5,7 +5,6 @@ import MarketChart, { type RiskRewardLevels } from "@/components/market-chart";
 import { fmtPrice, getJson, getMarketWsBase, getMarketWsToken, type BreakoutSignalData, type Candle, type ChartOverlays, type MarketSnapshot, type ReversalSignalData, type TrendSignalData, type VolatilityZones, type VwapDeviationSignalData } from "@/lib/market";
 
 const instruments = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "ADAUSDT", "DOGEUSDT", "AVAXUSDT", "LINKUSDT", "DOTUSDT", "LTCUSDT", "BCHUSDT", "SUIUSDT", "TRXUSDT", "NEARUSDT", "APTUSDT", "ARBUSDT", "OPUSDT", "INJUSDT", "FILUSDT", "UNIUSDT", "ETCUSDT", "ATOMUSDT", "AAVEUSDT", "WIFUSDT"];
-const timeframes = ["1m", "5m", "15m", "1h", "4h", "1d"];
 const emptySignals: never[] = [];
 const assetName = (asset: string) => asset.replace("USDT", "");
 
@@ -13,8 +12,7 @@ type Visibility = { garch: boolean; hv: boolean; volume: boolean; vwaps: boolean
 
 type SignalParams = { minSigma: number; touchTolerancePct: number; minReversalScore: number; cooldownCandles: number; buyEnabled: boolean; sellEnabled: boolean; garchSignalEnabled: boolean; hvSignalEnabled: boolean; volumeFilterEnabled: boolean; breakoutPercentile: number; breakoutVolumeMultiple: number; breakoutAtrMultiple: number; breakoutBuyEnabled: boolean; breakoutSellEnabled: boolean; dvVolumeHigh: number; dvVolumeLow: number; dvSpreadWide: number; dvSpreadNarrow: number; dvCloseExtreme: number; dvAveragePeriods: number };
 
-export default function PerpetualMiniChart({ symbol, onSymbolChange, snapshot, visibility, signalParams, seriesStyle }: { symbol: string; onSymbolChange: (symbol: string) => void; snapshot?: MarketSnapshot; visibility: Visibility; signalParams: SignalParams; seriesStyle: "candles" | "line" }) {
-  const [interval, setInterval] = useState("5m");
+export default function PerpetualMiniChart({ symbol, onSymbolChange, snapshot, visibility, signalParams, seriesStyle, interval, riskRewardMode, riskRewardResetKey, onRiskRewardComplete }: { symbol: string; onSymbolChange: (symbol: string) => void; snapshot?: MarketSnapshot; visibility: Visibility; signalParams: SignalParams; seriesStyle: "candles" | "line"; interval: string; riskRewardMode: boolean; riskRewardResetKey: number; onRiskRewardComplete: () => void }) {
   const [candles, setCandles] = useState<Candle[]>([]);
   const [zones, setZones] = useState<VolatilityZones | null>(null);
   const [overlays, setOverlays] = useState<ChartOverlays | null>(null);
@@ -23,9 +21,12 @@ export default function PerpetualMiniChart({ symbol, onSymbolChange, snapshot, v
   const [trend, setTrend] = useState<TrendSignalData | null>(null);
   const [dv, setDv] = useState<VwapDeviationSignalData | null>(null);
   const [loading, setLoading] = useState(true);
-  const [riskRewardMode, setRiskRewardMode] = useState(false);
   const [riskRewardLevels, setRiskRewardLevels] = useState<RiskRewardLevels>({ entry: null, stop: null });
   const price = snapshot?.price;
+
+  useEffect(() => {
+    if (riskRewardResetKey > 0) setRiskRewardLevels({ entry: null, stop: null });
+  }, [riskRewardResetKey]);
 
   useEffect(() => {
     let active = true;
@@ -122,7 +123,7 @@ export default function PerpetualMiniChart({ symbol, onSymbolChange, snapshot, v
   const dvSignals = useMemo(() => visibility.dv ? (dv?.signals ?? []).filter(item => candleTimes.has(item.time)) : emptySignals, [candleTimes, dv, visibility.dv]);
   const setRiskPoint = (value: number) => {
     if (riskRewardLevels.entry == null) setRiskRewardLevels({ entry: value, stop: null });
-    else if (riskRewardLevels.stop == null) { setRiskRewardLevels(current => ({ ...current, stop: value })); setRiskRewardMode(false); }
+    else if (riskRewardLevels.stop == null) { setRiskRewardLevels(current => ({ ...current, stop: value })); onRiskRewardComplete(); }
   };
   const setRiskLevel = (level: keyof RiskRewardLevels, value: number) => setRiskRewardLevels(current => ({ ...current, [level]: value }));
 
@@ -133,7 +134,6 @@ export default function PerpetualMiniChart({ symbol, onSymbolChange, snapshot, v
       </select>
       <div className="perpetual-mini-price"><strong>{fmtPrice(price, price != null && price < 10 ? 4 : 2)}</strong><span className={snapshot?.change24h == null ? "" : snapshot.change24h >= 0 ? "pos" : "neg"}>{snapshot?.change24h == null ? "—" : `${snapshot.change24h >= 0 ? "+" : ""}${snapshot.change24h.toFixed(2)}%`}</span></div>
     </header>
-    <div className="perpetual-mini-tools"><span className="subtle">TF</span>{timeframes.map(value => <button key={value} className={interval === value ? "active" : ""} onClick={() => setInterval(value)}>{value.toUpperCase()}</button>)}<button className={`volume-toggle ${riskRewardMode ? "active" : ""}`} onClick={() => { setRiskRewardLevels({ entry: null, stop: null }); setRiskRewardMode(value => !value); }}>R:R</button>{Object.values(riskRewardLevels).some(value => value != null) && <button onClick={() => { setRiskRewardLevels({ entry: null, stop: null }); setRiskRewardMode(false); }}>LIMPAR</button>}</div>
     <div className="perpetual-mini-chartarea">
       <span className="perpetual-mini-label">{assetName(symbol)} · {interval} · HYPERLIQUID PERP · Indicadores e sinais do terminal</span>
       {loading && !candles.length ? <div className="loading">Carregando histórico…</div> : candles.length ? <MarketChart key={`${symbol}:${interval}:${seriesStyle}`} candles={candles} symbol={symbol} interval={interval} seriesStyle={seriesStyle} zones={zones} showGarch={visibility.garch} showHv={visibility.hv} showVolumeAnomalies={visibility.volume} overlays={overlays} showVwaps={visibility.vwaps} showPreviousLevels={visibility.previous} monochrome={visibility.monochrome} signals={reversalSignals} breakoutSignals={breakoutSignals} trendSignals={trendSignals} vwapDeviationSignals={dvSignals} riskRewardMode={riskRewardMode} riskRewardLevels={riskRewardLevels} onRiskRewardPoint={setRiskPoint} onRiskRewardLevelChange={setRiskLevel}/> : <div className="chartfallback">Candles indisponíveis para este ativo.</div>}
