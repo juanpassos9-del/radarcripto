@@ -13,10 +13,12 @@ type TradfiMarket = {
 };
 type TradfiIndicators = { zones: VolatilityZones; overlays: ChartOverlays; reversal: ReversalSignalData; breakout: BreakoutSignalData; trend: TrendSignalData; vwapDeviation: VwapDeviationSignalData; limitations: string[]; receivedAt: number };
 type WatchQuote = { symbol: string; price: number | null; previousClose: number | null; changePercent: number | null; referenceTime: number | null; quoteVolume24h?: number | null };
+type TradfiChartLayout = "standard" | "dual" | "single" | "six";
 
 const intervals = ["1m", "5m", "15m", "30m", "1h", "4h", "1d"];
 const emptySignals: never[] = [];
 const chartPreferenceKey = "nexus-tradfi-chart-selection-v2";
+const chartLayouts: [TradfiChartLayout, string][] = [["standard", "1 grande + 2 menores"], ["dual", "2 gráficos iguais"], ["single", "1 gráfico"], ["six", "6 gráficos"]];
 const defaultChartSymbols = ["NCSISP5002USD-USDT", "NCSINASDAQ1002USD-USDT", "NCCOGOLD2USD-USDT", "NCCO1OILWTI2USD-USDT", "HL:PARA:10Y", "HL:PARA:30Y"];
 const instrumentCategoryOrder: Instrument["category"][] = ["indices", "forex", "commodities", "stocks", "rates"];
 const instrumentCategoryLabels: Record<Instrument["category"], string> = { indices: "Índices", forex: "Forex", commodities: "Commodities", stocks: "Stocks", rates: "Treasuries · Hyperliquid" };
@@ -107,7 +109,7 @@ function useTradfiCandleStream(symbol: string, interval: string, setCandles: Dis
 }
 
 type IndicatorParams = { dvVolumeHigh: number; dvVolumeLow: number; dvSpreadWide: number; dvSpreadNarrow: number; dvCloseExtreme: number; dvAveragePeriods: number };
-type IndicatorVisibility = { garch: boolean; hv: boolean; vwaps: boolean; previousLevels: boolean; volumeAnomalies: boolean; reversal: boolean; breakout: boolean; trend: boolean; vwapDeviation: boolean };
+type IndicatorVisibility = { garch: boolean; hv: boolean; vwaps: boolean; previousLevels: boolean; volumeAnomalies: boolean; profile: boolean; reversal: boolean; breakout: boolean; trend: boolean; vwapDeviation: boolean };
 
 function TradfiMiniChart({ symbol, interval, instruments, onSymbolChange, indicatorParams, indicatorVisibility, seriesStyleOverride }: { symbol: string; interval: string; instruments: Instrument[]; onSymbolChange: (symbol: string) => void; indicatorParams: IndicatorParams; indicatorVisibility: IndicatorVisibility; seriesStyleOverride: "candles" | "line" | null }) {
   const [candles, setCandles] = useState<Candle[]>([]);
@@ -154,7 +156,7 @@ function TradfiMiniChart({ symbol, interval, instruments, onSymbolChange, indica
       <span>{interval.toUpperCase()} · {isHyperliquidInstrument(instrument?.category) ? "HYPERLIQUID" : "BINGX"}</span>
     </header>
     <div className="tradfi-grid-chartarea">
-      {loading ? <div className="loading">Carregando candles…</div> : candles.length ? <MarketChart key={`${symbol}:${interval}:${seriesStyle}`} candles={candles} symbol={symbol} interval={interval} seriesStyle={seriesStyle} zones={indicators?.zones ?? null} showGarch={indicatorVisibility.garch} showHv={indicatorVisibility.hv} showVolumeAnomalies={indicatorVisibility.volumeAnomalies} overlays={indicators?.overlays ?? null} showVwaps={indicatorVisibility.vwaps} showPreviousLevels={indicatorVisibility.previousLevels} signals={reversalSignals} breakoutSignals={breakoutSignals} trendSignals={trendSignals} vwapDeviationSignals={vwapDeviationSignals}/> : <div className="chartfallback">Candles indisponíveis para este ativo/período.</div>}
+      {loading ? <div className="loading">Carregando candles…</div> : candles.length ? <MarketChart key={`${symbol}:${interval}:${seriesStyle}`} candles={candles} symbol={symbol} interval={interval} seriesStyle={seriesStyle} zones={indicators?.zones ?? null} showGarch={indicatorVisibility.garch} showHv={indicatorVisibility.hv} showVolumeAnomalies={indicatorVisibility.volumeAnomalies} overlays={indicators?.overlays ?? null} showVwaps={indicatorVisibility.vwaps} showPreviousLevels={indicatorVisibility.previousLevels} showSessionVolumeProfile={indicatorVisibility.profile} signals={reversalSignals} breakoutSignals={breakoutSignals} trendSignals={trendSignals} vwapDeviationSignals={vwapDeviationSignals}/> : <div className="chartfallback">Candles indisponíveis para este ativo/período.</div>}
     </div>
   </section>;
 }
@@ -166,6 +168,7 @@ export default function TradfiTerminal() {
   const [symbol, setSymbol] = useState("NCSISP5002USD-USDT");
   const [mainChartStyleOverride, setMainChartStyleOverride] = useState<"candles" | "line" | null>(null);
   const [secondarySymbols, setSecondarySymbols] = useState<string[]>([]);
+  const [chartLayout, setChartLayout] = useState<TradfiChartLayout>("six");
   const [chartPrefsLoaded, setChartPrefsLoaded] = useState(false);
   const [interval, setInterval] = useState("5m");
   const [search, setSearch] = useState("");
@@ -176,6 +179,7 @@ export default function TradfiTerminal() {
   const [showHv, setShowHv] = useState(true);
   const [showVwaps, setShowVwaps] = useState(true);
   const [showPreviousLevels, setShowPreviousLevels] = useState(true);
+  const [showSessionVolumeProfile, setShowSessionVolumeProfile] = useState(false);
   const [showVolumeAnomalies, setShowVolumeAnomalies] = useState(true);
   const [showReversal, setShowReversal] = useState(true);
   const [showBreakout, setShowBreakout] = useState(true);
@@ -196,7 +200,7 @@ export default function TradfiTerminal() {
     getJson<{ instruments: Instrument[] }>("/api/tradfi/contracts").then(data => {
       if (!active) return;
       setInstruments(data.instruments);
-      let saved: { symbol?: string; secondarySymbols?: string[] } = {};
+      let saved: { symbol?: string; secondarySymbols?: string[]; chartLayout?: TradfiChartLayout } = {};
       try { saved = JSON.parse(localStorage.getItem(chartPreferenceKey) ?? "{}"); } catch { /* Ignore invalid saved chart preferences. */ }
       const available = new Set(data.instruments.map(item => item.symbol));
       const primary = saved.symbol && available.has(saved.symbol) ? saved.symbol : available.has(defaultChartSymbols[0]) ? defaultChartSymbols[0] : data.instruments.find(item => item.category === "indices")?.symbol;
@@ -208,6 +212,7 @@ export default function TradfiTerminal() {
         if (available.has(fallback) && fallback !== primary && !secondary.includes(fallback)) secondary.push(fallback);
       }
       if (primary) setSymbol(primary);
+      if (saved.chartLayout && ["standard", "dual", "single", "six"].includes(saved.chartLayout)) setChartLayout(saved.chartLayout);
       setSecondarySymbols(secondary.slice(0, 5));
       setChartPrefsLoaded(true);
     }).catch(() => { if (active) setError("Não foi possível carregar o catálogo de instrumentos."); });
@@ -218,8 +223,8 @@ export default function TradfiTerminal() {
 
   useEffect(() => {
     if (!chartPrefsLoaded || !symbol) return;
-    try { localStorage.setItem(chartPreferenceKey, JSON.stringify({ symbol, secondarySymbols })); } catch { /* Storage may be disabled by the browser. */ }
-  }, [chartPrefsLoaded, symbol, secondarySymbols]);
+    try { localStorage.setItem(chartPreferenceKey, JSON.stringify({ symbol, secondarySymbols, chartLayout })); } catch { /* Storage may be disabled by the browser. */ }
+  }, [chartPrefsLoaded, symbol, secondarySymbols, chartLayout]);
 
   useEffect(() => {
     setSecondarySymbols(current => {
@@ -349,7 +354,7 @@ export default function TradfiTerminal() {
   }, [candles, indicators, interval, selected?.category, showTrend]);
   const trendAvailable = interval === "5m" && (selected?.category === "indices" || selected?.category === "forex" || selected?.category === "stocks");
   const indicatorParams = useMemo(() => ({ dvVolumeHigh, dvVolumeLow, dvSpreadWide, dvSpreadNarrow, dvCloseExtreme, dvAveragePeriods }), [dvVolumeHigh, dvVolumeLow, dvSpreadWide, dvSpreadNarrow, dvCloseExtreme, dvAveragePeriods]);
-  const indicatorVisibility = useMemo(() => ({ garch: showGarch, hv: showHv, vwaps: showVwaps, previousLevels: showPreviousLevels, volumeAnomalies: showVolumeAnomalies, reversal: showReversal, breakout: showBreakout, trend: showTrend, vwapDeviation: showVwapDeviation }), [showGarch, showHv, showVwaps, showPreviousLevels, showVolumeAnomalies, showReversal, showBreakout, showTrend, showVwapDeviation]);
+  const indicatorVisibility = useMemo(() => ({ garch: showGarch, hv: showHv, vwaps: showVwaps, previousLevels: showPreviousLevels, volumeAnomalies: showVolumeAnomalies, profile: showSessionVolumeProfile, reversal: showReversal, breakout: showBreakout, trend: showTrend, vwapDeviation: showVwapDeviation }), [showGarch, showHv, showVwaps, showPreviousLevels, showVolumeAnomalies, showSessionVolumeProfile, showReversal, showBreakout, showTrend, showVwapDeviation]);
 
   return <main className="shell">
     <header className="topbar">
@@ -376,6 +381,7 @@ export default function TradfiTerminal() {
               <button className={`volume-toggle ${showHv ? "active" : ""}`} onClick={() => setShowHv(value => !value)}>HV252</button>
               <button className={`volume-toggle ${showVwaps ? "active" : ""}`} onClick={() => setShowVwaps(value => !value)}>VWAP D/S/M</button>
               <button className={`volume-toggle ${showPreviousLevels ? "active" : ""}`} onClick={() => setShowPreviousLevels(value => !value)}>H/L anteriores</button>
+               <button className={`volume-toggle ${showSessionVolumeProfile ? "active" : ""}`} aria-pressed={showSessionVolumeProfile} title="Volume Profile da sessão local · Value Area, VAL, VAH e HVNs" onClick={() => setShowSessionVolumeProfile(value => !value)}>VP</button>
               <button className={`volume-toggle ${showVolumeAnomalies ? "active" : ""}`} onClick={() => setShowVolumeAnomalies(value => !value)}>Vol. alto</button>
               <button className={`volume-toggle ${showReversal ? "active" : ""}`} onClick={() => setShowReversal(value => !value)}>Reversão</button>
               <button className={`volume-toggle ${showBreakout ? "active" : ""}`} onClick={() => setShowBreakout(value => !value)}>Rompimento</button>
@@ -383,9 +389,18 @@ export default function TradfiTerminal() {
               <button className={`volume-toggle ${showTrend && trendAvailable ? "active" : ""}`} onClick={() => setShowTrend(value => !value)} disabled={!trendAvailable} title={trendAvailable ? "Sinais TREND calculados em candles fechados de 5 minutos" : "TREND disponível em 5 minutos"}>TREND</button>
               <span className="tradfi-chart-source">{indicators?.zones.status === "ready" ? `σ diário · ${indicators.zones.observations ?? 0} retornos` : "Aguardando histórico diário"}</span>
             </div>
-            <div className="tradfi-chart-grid">
-              <section className="tradfi-chart-tile"><header className="tradfi-chart-tile-head"><InstrumentSelect value={symbol} instruments={instruments} onChange={setSymbol} label="Ativo do gráfico principal"/><span>{interval.toUpperCase()} · {isHyperliquidInstrument(selected?.category) ? "HYPERLIQUID" : "BINGX"} · PRINCIPAL</span></header><div className="tradfi-grid-chartarea">{loading ? <div className="loading">Carregando candles…</div> : candles.length ? <MarketChart key={`${symbol}:${interval}:${mainChartStyle}`} candles={candles} symbol={symbol} interval={interval} seriesStyle={mainChartStyle} zones={indicators?.zones ?? null} showGarch={showGarch} showHv={showHv} showVolumeAnomalies={showVolumeAnomalies} overlays={indicators?.overlays ?? null} showVwaps={showVwaps} showPreviousLevels={showPreviousLevels} signals={showReversal ? indicators?.reversal.signals ?? emptySignals : emptySignals} breakoutSignals={showBreakout ? indicators?.breakout.signals ?? emptySignals : emptySignals} trendSignals={chartTrendSignals} vwapDeviationSignals={chartVwapDeviationSignals}/> : <div className="chartfallback">Sem candles para a sessão atual.</div>}</div></section>
-              {secondarySymbols.map((secondarySymbol, index) => secondarySymbol ? <TradfiMiniChart key={index} symbol={secondarySymbol} interval={interval} instruments={instruments} indicatorParams={indicatorParams} indicatorVisibility={indicatorVisibility} seriesStyleOverride={mainChartStyleOverride} onSymbolChange={next => setSecondarySymbols(current => { const duplicate = current.findIndex((value, itemIndex) => itemIndex !== index && value === next); if (duplicate >= 0) { const copy = [...current]; copy[index] = next; copy[duplicate] = current[index]; return copy; } return current.map((value, itemIndex) => itemIndex === index ? next : value); })}/> : null)}
+            <div className="chart-preset-toolbar tradfi-layout-toolbar" role="group" aria-label="Layouts de gráficos">
+              <span className="subtle">LAYOUT</span>
+              {chartLayouts.map(([layout, label]) => <button key={layout} type="button" className={`chart-preset-button ${chartLayout === layout ? "active" : ""}`} title={label} aria-label={`Layout: ${label}`} aria-pressed={chartLayout === layout} onClick={() => setChartLayout(layout)}><span className={`chart-layout-icon layout-icon-${layout}`} aria-hidden="true">{Array.from({ length: layout === "standard" ? 3 : layout === "dual" ? 2 : layout === "single" ? 1 : 6 }, (_, index) => <i key={index}/>)}</span></button>)}
+            </div>
+            <div className="tradfi-level-legend" aria-label="Legenda das máximas e mínimas anteriores">
+              <span><i style={{ background: "linear-gradient(90deg,#e5ef4a 50%,#55c9f0 50%)" }}/>D−1 H/L</span>
+              <span><i style={{ background: "linear-gradient(90deg,#ff9238 50%,#1de0c6 50%)" }}/>S−1 H/L</span>
+              <span><i style={{ background: "linear-gradient(90deg,#f05ccc 50%,#b9e64f 50%)" }}/>M−1 H/L</span>
+            </div>
+            <div className={`tradfi-chart-grid preset-${chartLayout}`}>
+              <section className="tradfi-chart-tile tradfi-primary-tile"><header className="tradfi-chart-tile-head"><InstrumentSelect value={symbol} instruments={instruments} onChange={setSymbol} label="Ativo do gráfico principal"/><span>{interval.toUpperCase()} · {isHyperliquidInstrument(selected?.category) ? "HYPERLIQUID" : "BINGX"} · PRINCIPAL</span></header><div className="tradfi-grid-chartarea">{loading ? <div className="loading">Carregando candles…</div> : candles.length ? <MarketChart key={`${symbol}:${interval}:${mainChartStyle}`} candles={candles} symbol={symbol} interval={interval} seriesStyle={mainChartStyle} zones={indicators?.zones ?? null} showGarch={showGarch} showHv={showHv} showVolumeAnomalies={showVolumeAnomalies} overlays={indicators?.overlays ?? null} showVwaps={showVwaps} showPreviousLevels={showPreviousLevels} showSessionVolumeProfile={showSessionVolumeProfile} signals={showReversal ? indicators?.reversal.signals ?? emptySignals : emptySignals} breakoutSignals={showBreakout ? indicators?.breakout.signals ?? emptySignals : emptySignals} trendSignals={chartTrendSignals} vwapDeviationSignals={chartVwapDeviationSignals}/> : <div className="chartfallback">Sem candles para a sessão atual.</div>}</div></section>
+              {secondarySymbols.slice(0, chartLayout === "dual" ? 1 : chartLayout === "six" ? 5 : chartLayout === "standard" ? 2 : 0).map((secondarySymbol, index) => secondarySymbol ? <TradfiMiniChart key={index} symbol={secondarySymbol} interval={interval} instruments={instruments} indicatorParams={indicatorParams} indicatorVisibility={indicatorVisibility} seriesStyleOverride={mainChartStyleOverride} onSymbolChange={next => setSecondarySymbols(current => { const duplicate = current.findIndex((value, itemIndex) => itemIndex !== index && value === next); if (duplicate >= 0) { const copy = [...current]; copy[index] = next; copy[duplicate] = current[index]; return copy; } return current.map((value, itemIndex) => itemIndex === index ? next : value); })}/> : null)}
             </div>
             <div className="tradfi-signal-summary">
               <div><span className="tradfi-signal-label">RADAR DE REVERSÃO · MODELO INDEPENDENTE</span><strong className={indicators?.reversal.latest?.direction === "BUY" ? "pos" : indicators?.reversal.latest?.direction === "SELL" ? "neg" : ""}>{indicators?.reversal.latest ? `${indicators.reversal.latest.direction} · ${indicators.reversal.latest.score}/100 · ${indicators.reversal.latest.source} ${indicators.reversal.latest.sigma}σ` : "Sem sinal confirmado recente"}</strong><small>{indicators?.reversal.latest?.pattern ?? "Bandas diárias GARCH/HV252 · mínimo 1σ · candle fechado"}</small></div>
