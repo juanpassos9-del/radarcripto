@@ -438,11 +438,12 @@ export default function MarketChart({ candles, symbol, interval, zones, showGarc
       }
     }
     if (showHv && zones.hv252) {
-      const upperPalette: Record<string, string> = { "1": "#65a9ff", "2": "#4d9bff", "3": "#397fe0", "4": "#2c66c4", "5": "#2453a3" };
-      const lowerPalette: Record<string, string> = { "1": "#68d4e8", "2": "#51bfd5", "3": "#399fba", "4": "#307f9b", "5": "#28677f" };
+      const upperPalette: Record<string, string> = { "0.5": "#8bbcff", "1": "#65a9ff", "1.5": "#579fff", "2": "#4d9bff", "2.5": "#468be9", "3": "#397fe0", "3.5": "#3472d1", "4": "#2c66c4", "4.5": "#285bb3", "5": "#2453a3" };
+      const lowerPalette: Record<string, string> = { "0.5": "#88deed", "1": "#68d4e8", "1.5": "#5ac9df", "2": "#51bfd5", "2.5": "#44aec9", "3": "#399fba", "3.5": "#358eaa", "4": "#307f9b", "4.5": "#2b728b", "5": "#28677f" };
       for (const [multiple, band] of Object.entries(zones.hv252.bands)) {
-        levels.push({ title: `+${multiple}σ`, value: band.upper, color: upperPalette[multiple] ?? "#4d9bff", model: "hv", width: 2, style: LineStyle.Dashed });
-        levels.push({ title: `−${multiple}σ`, value: band.lower, color: lowerPalette[multiple] ?? "#51bfd5", model: "hv", width: 2, style: LineStyle.Dashed });
+        const width = ["2", "3", "4", "5"].includes(multiple) ? 2 : 1;
+        levels.push({ title: `+${multiple}σ`, value: band.upper, color: upperPalette[multiple] ?? "#4d9bff", model: "hv", width, style: LineStyle.Dashed });
+        levels.push({ title: `−${multiple}σ`, value: band.lower, color: lowerPalette[multiple] ?? "#51bfd5", model: "hv", width, style: LineStyle.Dashed });
       }
     }
     for (const level of levels) {
