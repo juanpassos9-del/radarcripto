@@ -428,20 +428,20 @@ export default function MarketChart({ candles, symbol, interval, zones, showGarc
     const levels: { title: string; value: number | null | undefined; color: string; model: "reference" | "garch" | "hv"; width?: 1 | 2 | 3 | 4; style?: LineStyle }[] = [];
     levels.push({ title: "0σ", value: zones.reference, color: "#f0bd61", model: "reference", width: 2 });
     if (showGarch && zones.garch) {
-      const upperPalette: Record<string, string> = { "0.5": "#f47a8c", "1": "#ff667c", "1.5": "#fa8494", "2": "#ff415e", "2.5": "#e53955", "3": "#bd334a", "3.5": "#a62843", "4": "#90233c", "4.5": "#7c1f36", "5": "#681a30" };
-      const lowerPalette: Record<string, string> = { "0.5": "#9ad7bb", "1": "#80ceaa", "1.5": "#68c59b", "2": "#53b98b", "2.5": "#43a77d", "3": "#368f6b", "3.5": "#307f61", "4": "#296f56", "4.5": "#245f4c", "5": "#1e4f41" };
+      const upperPalette: Record<string, string> = { "0.5": "#f47a8c", "1": "#ff667c", "1.5": "#fa8494", "2": "#ff415e", "2.5": "#e53955", "3": "#bd334a", "3.5": "#a62843", "4": "#90233c", "4.5": "#7c1f36", "5": "#681a30", "5.5": "#71243b", "6": "#7b2e46", "6.5": "#853851", "7": "#90425c", "7.5": "#9a4c67", "8": "#a45672", "8.5": "#af607d", "9": "#b96a88", "9.5": "#c37493", "10": "#ce7e9e" };
+      const lowerPalette: Record<string, string> = { "0.5": "#9ad7bb", "1": "#80ceaa", "1.5": "#68c59b", "2": "#53b98b", "2.5": "#43a77d", "3": "#368f6b", "3.5": "#307f61", "4": "#296f56", "4.5": "#245f4c", "5": "#1e4f41", "5.5": "#285b4d", "6": "#326755", "6.5": "#3c735d", "7": "#468065", "7.5": "#508c6d", "8": "#5a9875", "8.5": "#64a57d", "9": "#6eb185", "9.5": "#78bd8d", "10": "#82ca95" };
       for (const [multiple, band] of Object.entries(zones.garch.bands)) {
-        const width = ["2", "3", "4", "5"].includes(multiple) ? 2 : 1;
+        const width = Number.isInteger(Number(multiple)) && Number(multiple) >= 2 ? 2 : 1;
         const style = multiple.endsWith(".5") ? LineStyle.Dashed : LineStyle.Solid;
         levels.push({ title: `+${multiple}σ`, value: band.upper, color: upperPalette[multiple] ?? "#ff667c", model: "garch", width, style });
         levels.push({ title: `−${multiple}σ`, value: band.lower, color: lowerPalette[multiple] ?? "#49bd91", model: "garch", width, style });
       }
     }
     if (showHv && zones.hv252) {
-      const upperPalette: Record<string, string> = { "0.5": "#8bbcff", "1": "#65a9ff", "1.5": "#579fff", "2": "#4d9bff", "2.5": "#468be9", "3": "#397fe0", "3.5": "#3472d1", "4": "#2c66c4", "4.5": "#285bb3", "5": "#2453a3" };
-      const lowerPalette: Record<string, string> = { "0.5": "#88deed", "1": "#68d4e8", "1.5": "#5ac9df", "2": "#51bfd5", "2.5": "#44aec9", "3": "#399fba", "3.5": "#358eaa", "4": "#307f9b", "4.5": "#2b728b", "5": "#28677f" };
+      const upperPalette: Record<string, string> = { "0.5": "#8bbcff", "1": "#65a9ff", "1.5": "#579fff", "2": "#4d9bff", "2.5": "#468be9", "3": "#397fe0", "3.5": "#3472d1", "4": "#2c66c4", "4.5": "#285bb3", "5": "#2453a3", "5.5": "#304f9d", "6": "#3c4b97", "6.5": "#494891", "7": "#56448b", "7.5": "#634185", "8": "#703e7f", "8.5": "#7d3a79", "9": "#8a3773", "9.5": "#97336d", "10": "#a43067" };
+      const lowerPalette: Record<string, string> = { "0.5": "#88deed", "1": "#68d4e8", "1.5": "#5ac9df", "2": "#51bfd5", "2.5": "#44aec9", "3": "#399fba", "3.5": "#358eaa", "4": "#307f9b", "4.5": "#2b728b", "5": "#28677f", "5.5": "#2b6e80", "6": "#2e7581", "6.5": "#327c82", "7": "#358383", "7.5": "#398a84", "8": "#3c9285", "8.5": "#409986", "9": "#43a087", "9.5": "#47a788", "10": "#4aae89" };
       for (const [multiple, band] of Object.entries(zones.hv252.bands)) {
-        const width = ["2", "3", "4", "5"].includes(multiple) ? 2 : 1;
+        const width = Number.isInteger(Number(multiple)) && Number(multiple) >= 2 ? 2 : 1;
         levels.push({ title: `+${multiple}σ`, value: band.upper, color: upperPalette[multiple] ?? "#4d9bff", model: "hv", width, style: LineStyle.Dashed });
         levels.push({ title: `−${multiple}σ`, value: band.lower, color: lowerPalette[multiple] ?? "#51bfd5", model: "hv", width, style: LineStyle.Dashed });
       }
