@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
-import { ArrowLeft, Search, Wifi } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, Search, Wifi } from "lucide-react";
 import MarketChart from "@/components/market-chart";
 import { fmtCompact, fmtPrice, fmtTime, getJson, getMarketWsBase, getMarketWsToken, type BreakoutSignalData, type Candle, type ChartOverlays, type ReversalSignalData, type TrendSignalData, type VolatilityZones, type VwapDeviationSignalData } from "@/lib/market";
 
@@ -18,6 +18,7 @@ type TradfiChartLayout = "standard" | "dual" | "single" | "six";
 const intervals = ["1m", "5m", "15m", "30m", "1h", "4h", "1d"];
 const emptySignals: never[] = [];
 const chartPreferenceKey = "nexus-tradfi-chart-selection-v2";
+const watchlistPreferenceKey = "nexus-tradfi-watchlist-collapsed-v1";
 const chartLayouts: [TradfiChartLayout, string][] = [["standard", "1 grande + 2 menores"], ["dual", "2 gráficos iguais"], ["single", "1 gráfico"], ["six", "6 gráficos"]];
 const defaultChartSymbols = ["NCSISP5002USD-USDT", "NCSINASDAQ1002USD-USDT", "NCCOGOLD2USD-USDT", "NCCO1OILWTI2USD-USDT", "HL:PARA:10Y", "HL:PARA:30Y"];
 const instrumentCategoryOrder: Instrument["category"][] = ["indices", "forex", "commodities", "stocks", "rates"];
@@ -170,6 +171,8 @@ export default function TradfiTerminal() {
   const [secondarySymbols, setSecondarySymbols] = useState<string[]>([]);
   const [chartLayout, setChartLayout] = useState<TradfiChartLayout>("six");
   const [chartPrefsLoaded, setChartPrefsLoaded] = useState(false);
+  const [watchlistCollapsed, setWatchlistCollapsed] = useState(false);
+  const [watchlistPrefsLoaded, setWatchlistPrefsLoaded] = useState(false);
   const [interval, setInterval] = useState("5m");
   const [search, setSearch] = useState("");
   const [candles, setCandles] = useState<Candle[]>([]);
@@ -194,6 +197,16 @@ export default function TradfiTerminal() {
   const [snapshot, setSnapshot] = useState<TradfiMarket | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    try { setWatchlistCollapsed(localStorage.getItem(watchlistPreferenceKey) === "true"); } catch { /* Storage may be disabled by the browser. */ }
+    setWatchlistPrefsLoaded(true);
+  }, []);
+
+  useEffect(() => {
+    if (!watchlistPrefsLoaded) return;
+    try { localStorage.setItem(watchlistPreferenceKey, String(watchlistCollapsed)); } catch { /* Storage may be disabled by the browser. */ }
+  }, [watchlistCollapsed, watchlistPrefsLoaded]);
 
   useEffect(() => {
     let active = true;
@@ -365,8 +378,9 @@ export default function TradfiTerminal() {
     </header>
     <div className="wrap tradfi-wrap">
       <div className="heading"><div><div className="eyebrow">BINGX + HYPERLIQUID · MERCADOS TRADFI</div><h1>Índices, Forex, Commodities & Stocks</h1></div><div className="headmeta"><span className="badge">PERPÉTUOS MARGEM USDT</span><span className="badge">CONTRATOS PÚBLICOS</span></div></div>
-      <div className="tradfi-layout">
-        <aside className="panel tradfi-sidebar">
+      <div className={`tradfi-layout ${watchlistCollapsed ? "watchlist-collapsed" : ""}`}>
+        <aside className={`panel tradfi-sidebar ${watchlistCollapsed ? "collapsed" : ""}`}>
+          <div className="tradfi-sidebar-head"><strong>WATCHLIST</strong><button className="tradfi-watchlist-toggle" type="button" aria-label={watchlistCollapsed ? "Expandir watchlist" : "Minimizar watchlist"} title={watchlistCollapsed ? "Expandir watchlist" : "Minimizar watchlist"} aria-expanded={!watchlistCollapsed} onClick={() => setWatchlistCollapsed(value => !value)}>{watchlistCollapsed ? <ChevronRight size={15}/> : <ChevronLeft size={15}/>}</button></div>
       <div className="tradfi-tabs tradfi-tabs-five"><button className={category === "indices" ? "selected" : ""} onClick={() => setCategory("indices")}>ÍNDICES <b>{instruments.filter(item => item.category === "indices").length}</b></button><button className={category === "forex" ? "selected" : ""} onClick={() => setCategory("forex")}>FOREX <b>{instruments.filter(item => item.category === "forex").length}</b></button><button className={category === "commodities" ? "selected" : ""} onClick={() => setCategory("commodities")}>COMMOD. <b>{instruments.filter(item => item.category === "commodities").length}</b></button><button className={category === "stocks" ? "selected" : ""} onClick={() => { setCategory("stocks"); const first = instruments.find(item => item.category === "stocks"); if (first) setSymbol(first.symbol); }}>STOCKS <b>{instruments.filter(item => item.category === "stocks").length}</b></button><button className={category === "rates" ? "selected" : ""} onClick={() => { setCategory("rates"); const first = instruments.find(item => item.category === "rates"); if (first) setSymbol(first.symbol); }}>JUROS <b>{instruments.filter(item => item.category === "rates").length}</b></button></div>
           <label className="tradfi-search"><Search size={14}/><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Buscar instrumento"/></label>
           <div className="tradfi-list">{visible.map(item => { const quote = watchQuotes[item.symbol]; const change = quote?.changePercent; return <button key={item.symbol} className={`tradfi-instrument ${symbol === item.symbol ? "selected" : ""}`} onClick={() => setSymbol(item.symbol)}><span className="tradfi-instrument-name"><strong>{item.name}</strong><small>{item.symbol}</small></span><span className="tradfi-instrument-quote"><strong className="mono">{quote?.price != null ? fmtPrice(quote.price, item.pricePrecision ?? 2) : "—"}</strong><small className={`mono ${change == null ? "" : change >= 0 ? "pos" : "neg"}`}>{change != null ? `${change >= 0 ? "+" : ""}${change.toFixed(2)}%` : "calculando"}</small></span></button>; })}{visible.length === 0 && <div className="loading">Nenhum instrumento listado.</div>}</div>
