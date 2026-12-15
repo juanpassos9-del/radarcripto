@@ -188,9 +188,6 @@ class MarketService:
         self.tradfi_macro_subscribers: set[WebSocket] = set()
         self.tradfi_candle_subscribers: dict[tuple[str, str], set[WebSocket]] = {}
         self.tradfi_candle_tasks: dict[tuple[str, str], asyncio.Task[Any]] = {}
-        self.context_cache: dict[str, Any] | None = None
-        self.context_cache_expires = 0.0
-        self.context_lock = asyncio.Lock()
         self.flow_store: FlowStore | None = None
         self.active_market_sessions = 0
         self.market_sessions_lock = asyncio.Lock()
@@ -1041,57 +1038,6 @@ class MarketService:
         low = float(low_value) if low_value is not None else None
         return MarketSnapshot(symbol=symbol, price=price, change24h=change, volume24h=volume, quoteVolume24h=quote_volume, high24h=high, low24h=low, source=self.market_source(market), eventTime=event, receivedAt=received, latencyMs=max(0, received - event) if event is not None else None, status="live" if event is None or received - event < 60_000 else "stale")
 
-    async def market_context(self) -> dict[str, Any]:
-        now = time.monotonic()
-        if self.context_cache and now < self.context_cache_expires:
-            return self.context_cache
-        async with self.context_lock:
-            now = time.monotonic()
-            if self.context_cache and now < self.context_cache_expires:
-                return self.context_cache
-
-            async def fetch_json(url: str) -> Any:
-                try:
-                    response = await self.client.get(url, timeout=12)
-                    response.raise_for_status()
-                    return response.json()
-                except (httpx.HTTPError, ValueError) as error:
-                    log.warning("market context source unavailable: %s", error)
-                    return None
-
-            fear_data, tvl_data, stablecoin_data = await asyncio.gather(
-                fetch_json("https://api.alternative.me/fng/?limit=2"),
-                fetch_json("https://api.llama.fi/v2/historicalChainTvl"),
-                fetch_json("https://stablecoins.llama.fi/stablecoincharts/all"),
-            )
-            received_at = int(time.time() * 1000)
-
-            fear_rows = fear_data.get("data", []) if isinstance(fear_data, dict) else []
-            fear = None
-            if fear_rows:
-                row = fear_rows[0]
-                fear = {"value": int(row["value"]), "label": str(row["value_classification"]), "timestamp": int(row["timestamp"]) * 1000, "source": "Alternative.me", "status": "live"}
-
-            tvl = None
-            if isinstance(tvl_data, list) and tvl_data:
-                latest = tvl_data[-1]
-                previous = next((item for item in reversed(tvl_data[:-1]) if int(latest["date"]) - int(item["date"]) >= 20 * 3600), None)
-                current_value = float(latest["tvl"])
-                previous_value = float(previous["tvl"]) if previous else None
-                tvl = {"value": current_value, "change24hPct": ((current_value / previous_value) - 1) * 100 if previous_value else None, "timestamp": int(latest["date"]) * 1000, "source": "DefiLlama", "status": "live"}
-
-            stablecoin_supply = None
-            if isinstance(stablecoin_data, list) and stablecoin_data:
-                latest = stablecoin_data[-1]
-                previous = next((item for item in reversed(stablecoin_data[:-1]) if int(latest["date"]) - int(item["date"]) >= 20 * 3600), None)
-                current_value = float(latest.get("totalCirculatingUSD", {}).get("peggedUSD", 0))
-                previous_value = float(previous.get("totalCirculatingUSD", {}).get("peggedUSD", 0)) if previous else None
-                stablecoin_supply = {"value": current_value, "change24hPct": ((current_value / previous_value) - 1) * 100 if previous_value else None, "timestamp": int(latest["date"]) * 1000, "source": "DefiLlama", "status": "live"}
-
-            self.context_cache = {"fearAndGreed": fear, "tvl": tvl, "stablecoinSupply": stablecoin_supply, "receivedAt": received_at}
-            self.context_cache_expires = time.monotonic() + 3600
-            return self.context_cache
-
     @staticmethod
     def market_source(market: str) -> str:
         return "Hyperliquid Perpetual" if market == "perpetual" else "Binance Spot"
@@ -1895,10 +1841,6 @@ async def tradfi_market(symbol: str = Query(...)):
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as error:
         log.warning("TradFi market data unavailable", extra={"symbol": symbol, "error": str(error)})
         raise HTTPException(502, "Dados ao vivo indisponíveis. O contrato pode estar fora da sessão.") from error
-
-@app.get("/api/context")
-async def market_context():
-    return await service.market_context()
 
 @app.get("/api/candles")
 async def candles(symbol: str = Query("BTCUSDT"), interval: str = Query("5m"), market: str = Query("spot"), limit: int = Query(240, ge=10, le=500)):

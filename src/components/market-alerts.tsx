@@ -96,7 +96,7 @@ export default function MarketAlerts({ symbols, markets }: { symbols: string[]; 
       <span><strong>{rule.symbol.replace("USDT", "")}</strong> {metricNames[rule.metric]} {rule.operator === "above" ? "acima de" : "abaixo de"} <b className="mono">{formatThreshold(rule.metric, rule.threshold)}</b></span>
       <small>{rule.lastTriggeredAt ? `Disparou ${new Date(rule.lastTriggeredAt).toLocaleTimeString("pt-BR", { timeZone: "America/Sao_Paulo", hour12: false })}` : "Aguardando cruzamento"}</small>
       <button className="alert-delete" onClick={() => setRules(current => current.filter(item => item.id !== rule.id))} aria-label="Remover alerta"><Trash2 size={13}/></button>
-    </div>)}{rules.length === 0 && <div className="scanner-empty">Nenhum alerta configurado.</div>}</div>
+    </div>)}{rules.length === 0 && <div className="alert-empty">Nenhum alerta configurado.</div>}</div>
     {permission === "denied" && <div className="dataerror">Notificações bloqueadas pelo navegador; o aviso ainda aparece aqui enquanto a página estiver aberta.</div>}
   </section>;
 }

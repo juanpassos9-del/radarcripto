@@ -3,9 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bell, ChevronLeft, CircleHelp, Crosshair, Database, Maximize2, Radio, Search, Settings2, Wifi } from "lucide-react";
 import MarketChart, { type RiskRewardLevels } from "@/components/market-chart";
 import PerpetualMiniChart from "@/components/perpetual-mini-chart";
-import MarketScanner from "@/components/market-scanner";
 import MarketAlerts from "@/components/market-alerts";
-import MarketContext from "@/components/market-context";
 import { fmtCompact, fmtPrice, fmtTime, getJson, getMarketWsBase, getMarketWsToken, marketDataLabel, type BreakoutSignalData, type Candle, type ChartOverlays, type MarketSnapshot, type ReversalSignalData, type TrendSignalData, type VolatilityZones, type VwapDeviationSignalData } from "@/lib/market";
 
 const assets = [
@@ -455,7 +453,7 @@ export default function Terminal() {
   return <main className="shell">
     <header className="topbar">
       <div className="brand"><div className="logo">N</div><div><strong>NEXUS</strong><small>MARKET FLOW TERMINAL</small></div></div>
-      <nav className="nav"><button className="active" onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}>Terminal</button><a href="/tradfi">Índices & Forex</a><a href="/macro">Macro Quant</a><button onClick={() => document.getElementById("scanner")?.scrollIntoView({ behavior: "smooth" })}>Scanner</button><button onClick={() => document.getElementById("alerts")?.scrollIntoView({ behavior: "smooth" })}>Alertas</button><button onClick={() => document.getElementById("context")?.scrollIntoView({ behavior: "smooth" })}>Contexto</button><button onClick={() => document.getElementById("data")?.scrollIntoView({ behavior: "smooth" })}>Dados</button></nav>
+      <nav className="nav"><button className="active" onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}>Terminal</button><a href="/tradfi">Índices & Forex</a><a href="/macro">Macro Quant</a><button onClick={() => document.getElementById("alerts")?.scrollIntoView({ behavior: "smooth" })}>Alertas</button><button onClick={() => document.getElementById("data")?.scrollIntoView({ behavior: "smooth" })}>Dados</button></nav>
       <div className="topright"><div className="live"><span className={`dot ${apiState === "error" ? "neg" : ""}`} />{apiState === "connected" ? "STREAM AO VIVO" : apiState === "error" ? "API OFFLINE" : "CONECTANDO"}</div><span className="exchange">{marketDataLabel}</span><button className="iconbtn" title="Pesquisar ativo"><Search size={16}/></button><button className="iconbtn" title="Configurações"><Settings2 size={16}/></button></div>
     </header>
 
@@ -560,10 +558,7 @@ export default function Terminal() {
         </div>
       </div>
 
-      <div className="scanner-insights">
-        <MarketScanner symbols={assets} markets={markets} selectedSymbol={symbol} onSelect={setSymbol}/>
-        <div className="insights-grid"><MarketAlerts symbols={assets} markets={markets}/><MarketContext markets={markets}/></div>
-      </div>
+      <div className="alerts-section"><MarketAlerts symbols={assets} markets={markets}/></div>
 
       <div className="statusbar"><span><Wifi size={11} color={apiState === "connected" ? "#44d49a" : "#f0bd61"}/> {apiState === "connected" ? "API conectada" : apiState === "error" ? "API indisponível" : "Conectando API"}</span><span>{marketDataLabel}</span><span>Snapshot {fmtTime(current?.receivedAt)}</span><span>Latência {current?.latencyMs != null ? `${current.latencyMs} ms` : "—"}</span>{(betaLimitMessage || apiMessage) && <span className="neg" title={betaLimitMessage || apiMessage}>{(betaLimitMessage || apiMessage).slice(0, 85)}</span>}<button className="alertbutton" onClick={() => document.getElementById("alerts")?.scrollIntoView({ behavior: "smooth" })}><Bell size={11}/>Configurar alertas</button><span className="right">SOMENTE ANÁLISE · NÃO ENVIA ORDENS</span><CircleHelp size={12}/></div>
     </div>
