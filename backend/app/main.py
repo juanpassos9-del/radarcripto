@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import bisect
 import gzip
 import json
 import logging
@@ -1908,6 +1909,138 @@ async def strategy_signal_catalog(
         session = datetime.now(ZoneInfo("America/Sao_Paulo")).date().isoformat()
     signals = await asyncio.to_thread(service.flow_store.strategy_signal_history, session, market, symbol.upper() if symbol else None, strategy, limit)
     return {"signals": signals, "session": session, "storage": service.flow_store.storage, "receivedAt": int(time.time() * 1000)}
+
+def _backtest_atr(candles: list[dict[str, Any]], index: int, period: int = 14) -> float | None:
+    """Wilder ATR through the signal candle, requiring a full initial period."""
+    if index < period - 1:
+        return None
+    true_ranges: list[float] = []
+    previous_close: float | None = None
+    for candle in candles[:index + 1]:
+        high, low, close = float(candle["high"]), float(candle["low"]), float(candle["close"])
+        true_ranges.append(max(high - low, abs(high - previous_close), abs(low - previous_close)) if previous_close is not None else high - low)
+        previous_close = close
+    atr = sum(true_ranges[:period]) / period
+    for value in true_ranges[period:]:
+        atr = (atr * (period - 1) + value) / period
+    return atr if math.isfinite(atr) and atr > 0 else None
+
+async def _backtest_candle_rows(market: str, symbol: str, interval: str, start_ms: int, end_ms: int, limit: int) -> list[dict[str, Any]]:
+    params = {"symbol": symbol, "interval": interval, "startTime": start_ms, "endTime": end_ms, "limit": limit}
+    if market == "tradfi":
+        stock = service.hyperliquid_stock_assets.get(symbol.upper())
+        asset = HYPERLIQUID_ASSETS.get(symbol.upper())
+        if stock or asset and asset.get("category") == "rates":
+            coin = stock["coin"] if stock else asset["coin"]
+            rows = await service.request(HYPERLIQUID_INFO_API, "klines", {**params, "coin": coin})
+        else:
+            rows = await bingx_tradfi_request("/openApi/swap/v2/quote/klines", params, 30)
+            return [{"time": int(row["time"] // 1000), "open": float(row["open"]), "high": float(row["high"]), "low": float(row["low"]), "close": float(row["close"]), "volume": float(row.get("volume", 0))} for row in rows or []]
+    else:
+        base, path = service.base_and_path(market, "klines")
+        rows = await service.request(base, path, params)
+    result = []
+    for row in rows or []:
+        if isinstance(row, dict):
+            result.append({"time": int(row.get("time", row.get("t", 0)) // (1000 if int(row.get("time", row.get("t", 0))) > 10_000_000_000 else 1)), "open": float(row.get("open", row.get("o"))), "high": float(row.get("high", row.get("h"))), "low": float(row.get("low", row.get("l"))), "close": float(row.get("close", row.get("c"))), "volume": float(row.get("volume", row.get("v", 0)))})
+        else:
+            result.append({"time": int(row[0] // 1000), "open": float(row[1]), "high": float(row[2]), "low": float(row[3]), "close": float(row[4]), "volume": float(row[5])})
+    return result
+
+@app.get("/api/strategy-backtest")
+async def strategy_backtest(
+    session: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    market: str | None = Query(None, pattern="^(spot|perpetual|tradfi)$"),
+    symbol: str | None = Query(None, min_length=2, max_length=40),
+    strategy: str | None = Query(None, pattern="^(reversal|breakout|trend|dv)$"),
+    symbols: str | None = Query(None, max_length=12000),
+    max_bars: int = Query(100, ge=1, le=500),
+):
+    """Replay catalogued signal candles against historical OHLCV; never sends orders."""
+    if not service.flow_store:
+        raise HTTPException(503, "Catálogo de sinais indisponível.")
+    if session is None:
+        session = datetime.now(ZoneInfo("America/Sao_Paulo")).date().isoformat()
+    selected_symbols = {value.strip().upper() for value in (symbols or "").split(",") if value.strip()}
+    signals = await asyncio.to_thread(service.flow_store.strategy_signal_history, session, market, symbol.upper() if symbol else None, strategy, 1000)
+    if selected_symbols:
+        signals = [item for item in signals if item["symbol"].upper() in selected_symbols]
+    if not signals:
+        return {"session": session, "results": [], "summary": {"total": 0, "closed": 0, "wins": 0, "losses": 0, "winRate": None, "netR": 0}, "maxBars": max_bars, "receivedAt": int(time.time() * 1000)}
+
+    interval_ms = {**HYPERLIQUID_INTERVAL_MS, "6h": 21_600_000, "12h": 43_200_000, "1M": 2_592_000_000}
+    groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for item in signals:
+        groups.setdefault((item["market"], item["symbol"], item["interval"]), []).append(item)
+
+    backtest_slots = asyncio.Semaphore(5)
+    async def load_group(key: tuple[str, str, str], items: list[dict[str, Any]]) -> tuple[tuple[str, str, str], list[dict[str, Any]]]:
+        market_value, symbol_value, timeframe = key
+        bar_ms = interval_ms.get(timeframe)
+        if not bar_ms:
+            return key, []
+        earliest = min(int(item["time"]) for item in items)
+        latest = max(int(item["time"]) for item in items)
+        start_ms = max(0, earliest - 30 * bar_ms)
+        end_ms = latest + (max_bars + 2) * bar_ms
+        async with backtest_slots:
+            rows = await _backtest_candle_rows(market_value, symbol_value, timeframe, start_ms, end_ms, min(5000, max_bars + 80))
+        return key, sorted(rows, key=lambda candle: candle["time"])
+
+    loaded = await asyncio.gather(*(load_group(key, items) for key, items in groups.items()), return_exceptions=True)
+    candle_map: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for entry in loaded:
+        if isinstance(entry, Exception):
+            continue
+        key, rows = entry
+        candle_map[key] = rows
+
+    results = []
+    for item in signals:
+        key = (item["market"], item["symbol"], item["interval"])
+        rows = candle_map.get(key, [])
+        times = [int(candle["time"]) for candle in rows]
+        signal_time = int(item["time"] // 1000)
+        candle_index = bisect.bisect_right(times, signal_time) - 1
+        base = {"market": item["market"], "symbol": item["symbol"], "interval": item["interval"], "strategy": item["strategy"], "time": item["time"], "direction": item["direction"], "entry": item["price"]}
+        if candle_index < 0:
+            results.append({**base, "status": "unavailable", "note": "Histórico do candle do sinal indisponível."})
+            continue
+        atr = _backtest_atr(rows, candle_index)
+        if atr is None:
+            results.append({**base, "status": "unavailable", "note": "Histórico insuficiente para calcular ATR(14)."})
+            continue
+        entry_price = float(item["price"])
+        risk = 2 * atr
+        is_buy = item["direction"].upper() == "BUY"
+        stop = entry_price - risk if is_buy else entry_price + risk
+        target = entry_price + 1.5 * risk if is_buy else entry_price - 1.5 * risk
+        exit_price = None
+        exit_time = None
+        outcome = "pending"
+        bars_checked = 0
+        for candle in rows[candle_index + 1:candle_index + max_bars + 1]:
+            bars_checked += 1
+            stop_hit = float(candle["low"]) <= stop if is_buy else float(candle["high"]) >= stop
+            target_hit = float(candle["high"]) >= target if is_buy else float(candle["low"]) <= target
+            if stop_hit:
+                outcome, exit_price, exit_time = "stop", stop, int(candle["time"] * 1000)
+                break
+            if target_hit:
+                outcome, exit_price, exit_time = "target", target, int(candle["time"] * 1000)
+                break
+        if outcome == "pending" and bars_checked >= max_bars:
+            candle = rows[candle_index + max_bars]
+            outcome, exit_price, exit_time = "timeout", float(candle["close"]), int(candle["time"] * 1000)
+        realized_r = None
+        if exit_price is not None:
+            realized_r = ((exit_price - entry_price) / risk) * (1 if is_buy else -1)
+        results.append({**base, "status": outcome, "atr": atr, "stop": stop, "target": target, "exit": exit_price, "exitTime": exit_time, "bars": bars_checked, "r": realized_r})
+
+    closed = [item for item in results if item.get("r") is not None]
+    wins = sum(1 for item in closed if item["r"] > 0)
+    losses = sum(1 for item in closed if item["r"] <= 0)
+    return {"session": session, "results": results, "summary": {"total": len(results), "closed": len(closed), "wins": wins, "losses": losses, "winRate": (wins / len(closed) * 100) if closed else None, "netR": sum(float(item["r"]) for item in closed)}, "maxBars": max_bars, "receivedAt": int(time.time() * 1000)}
 
 def _volume_profile_levels(rows: list[Any]) -> dict[str, float] | None:
     candles: list[tuple[float, float, float]] = []
