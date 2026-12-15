@@ -1781,6 +1781,8 @@ async def tradfi_indicators(
         # visible curves with prior daily candles from the active UTC period.
         vwap_totals = {name: [0.0, 0.0] for name in ("daily", "weekly", "monthly")}
         series: dict[str, list[dict[str, float | int]]] = {name: [] for name in vwap_totals}
+        daily_moments = [0.0, 0.0, 0.0]
+        daily_deviation: list[dict[str, float | int]] = []
         if candles:
             first_ms = candles[0]["time"] * 1000
             first_keys = _period_starts(first_ms)
@@ -1810,6 +1812,10 @@ async def tradfi_indicators(
                     if keys[name] == starts[name] and volume > 0:
                         vwap_totals[name][0] += typical * volume
                         vwap_totals[name][1] += volume
+                if hour_day == starts["daily"] and volume > 0:
+                    daily_moments[0] += typical * typical * volume
+                    daily_moments[1] += typical * volume
+                    daily_moments[2] += volume
             last_keys = starts.copy()
             for candle in candles:
                 keys = dict(zip(vwap_totals, _period_starts(candle["time"] * 1000)))
@@ -1817,13 +1823,23 @@ async def tradfi_indicators(
                     if keys[name] != last_keys[name]:
                         vwap_totals[name] = [0.0, 0.0]
                         last_keys[name] = keys[name]
+                        if name == "daily":
+                            daily_moments = [0.0, 0.0, 0.0]
                     typical = (candle["high"] + candle["low"] + candle["close"]) / 3
                     volume = candle["volume"]
                     if volume > 0:
                         vwap_totals[name][0] += typical * volume
                         vwap_totals[name][1] += volume
+                        if name == "daily":
+                            daily_moments[0] += typical * typical * volume
+                            daily_moments[1] += typical * volume
+                            daily_moments[2] += volume
                     if vwap_totals[name][1] > 0:
                         series[name].append({"time": candle["time"], "value": vwap_totals[name][0] / vwap_totals[name][1]})
+                        if name == "daily" and daily_moments[2] > 0:
+                            daily_vwap = vwap_totals[name][0] / vwap_totals[name][1]
+                            variance = daily_moments[0] / daily_moments[2] - 2 * daily_vwap * daily_moments[1] / daily_moments[2] + daily_vwap * daily_vwap
+                            daily_deviation.append({"time": candle["time"], "value": math.sqrt(max(0.0, variance))})
 
         now_ms = int(time.time() * 1000)
         today_start, week_start, month_start = _period_starts(now_ms)
@@ -1839,7 +1855,7 @@ async def tradfi_indicators(
             "week": {"high": extreme(week_start - 7 * 86_400_000, week_start, "high", "high"), "low": extreme(week_start - 7 * 86_400_000, week_start, "low", "low")},
             "month": {"high": extreme(previous_month_start, month_start, "high", "high"), "low": extreme(previous_month_start, month_start, "low", "low")},
         }
-        overlays = {"symbol": symbol, "interval": interval, "timezone": "UTC", "vwap": series, "previous": previous,
+        overlays = {"symbol": symbol, "interval": interval, "timezone": "UTC", "vwap": series, "vwapBands": {"dailyDeviation": daily_deviation}, "previous": previous,
                     "source": f"{source_label} OHLCV · VWAP aproximada por preço típico e volume dos candles", "receivedAt": now_ms}
         return {"symbol": symbol, "interval": interval, "zones": zones, "overlays": overlays,
                 "reversal": reversal, "breakout": breakout, "trend": trend, "vwapDeviation": vwap_deviation, "receivedAt": now_ms,
@@ -1904,6 +1920,22 @@ def _vwap_add(totals: list[float], row: list[Any]) -> None:
         totals[0] += quote_volume
         totals[1] += base_volume
 
+def _vwap_variance_add(totals: list[float], row: list[Any]) -> None:
+    """Accumulate volume-weighted typical-price moments for session bands."""
+    volume = float(row[5])
+    if volume <= 0:
+        return
+    typical = (float(row[2]) + float(row[3]) + float(row[4])) / 3
+    totals[0] += typical * typical * volume
+    totals[1] += typical * volume
+    totals[2] += volume
+
+def _vwap_variance_value(totals: list[float], vwap: float) -> float | None:
+    if totals[2] <= 0:
+        return None
+    variance = totals[0] / totals[2] - 2 * vwap * totals[1] / totals[2] + vwap * vwap
+    return math.sqrt(max(0.0, variance))
+
 def _period_extreme(rows: list[list[Any]], start_ms: int, end_ms: int, field: int, mode: str) -> float | None:
     values = [float(row[field]) for row in rows if start_ms <= int(row[0]) < end_ms and int(row[6]) + 1 <= end_ms]
     if not values:
@@ -1918,11 +1950,20 @@ async def chart_overlays(symbol: str = Query("BTCUSDT"), interval: str = Query("
     base, path = service.base_and_path(market, "klines")
     try:
         now_ms = int(time.time() * 1000)
+        intraday_moments_by_day: dict[int, list[float]] = {}
         if interval == "1d":
-            daily_rows = await service.request(base, path, {"symbol": symbol, "interval": "1d", "limit": 500})
+            daily_rows, hourly_rows = await asyncio.gather(
+                service.request(base, path, {"symbol": symbol, "interval": "1d", "limit": 500}),
+                service.request(base, path, {"symbol": symbol, "interval": "1h", "limit": 1500}),
+            )
             target_rows = daily_rows
             source_rows = daily_rows
             minute_rows: list[list[Any]] = []
+            for row in hourly_rows:
+                if int(row[6]) + 1 > now_ms:
+                    continue
+                day_key = _period_starts(int(row[0]))[0]
+                _vwap_variance_add(intraday_moments_by_day.setdefault(day_key, [0.0, 0.0, 0.0]), row)
         else:
             history_start = ((now_ms - 1470 * 3_600_000) // 86_400_000) * 86_400_000
             target_rows, hourly_rows, daily_rows = await asyncio.gather(
@@ -1946,6 +1987,7 @@ async def chart_overlays(symbol: str = Query("BTCUSDT"), interval: str = Query("
         day_key, week_key, month_key = _period_starts(first_time_ms)
         anchor_keys = {"daily": day_key, "weekly": week_key, "monthly": month_key}
         totals = {name: [0.0, 0.0] for name in anchor_keys}
+        daily_moments = [0.0, 0.0, 0.0]
         if interval != "1d":
             history_start = int(source_rows[0][0]) if source_rows else first_time_ms
             earliest_anchor = min(anchor_keys.values())
@@ -1958,9 +2000,12 @@ async def chart_overlays(symbol: str = Query("BTCUSDT"), interval: str = Query("
                 for name, key in (("daily", row_day), ("weekly", row_week), ("monthly", row_month)):
                     if key == anchor_keys[name]:
                         _vwap_add(totals[name], row)
+                if row_day == anchor_keys["daily"]:
+                    _vwap_variance_add(daily_moments, row)
 
         last_keys = anchor_keys.copy()
         series: dict[str, list[dict[str, float | int]]] = {"daily": [], "weekly": [], "monthly": []}
+        daily_deviation: list[dict[str, float | int]] = []
         for row in target_rows:
             time_ms = int(row[0])
             keys = dict(zip(("daily", "weekly", "monthly"), _period_starts(time_ms)))
@@ -1968,9 +2013,18 @@ async def chart_overlays(symbol: str = Query("BTCUSDT"), interval: str = Query("
                 if keys[name] != last_keys[name]:
                     totals[name] = [0.0, 0.0]
                     last_keys[name] = keys[name]
+                    if name == "daily":
+                        daily_moments = [0.0, 0.0, 0.0]
                 _vwap_add(totals[name], row)
+                if name == "daily":
+                    _vwap_variance_add(daily_moments, row)
                 if totals[name][1] > 0:
                     series[name].append({"time": time_ms // 1000, "value": totals[name][0] / totals[name][1]})
+                    if name == "daily":
+                        moment_totals = intraday_moments_by_day.get(keys[name], daily_moments) if interval == "1d" else daily_moments
+                        deviation = _vwap_variance_value(moment_totals, totals[name][0] / totals[name][1])
+                        if deviation is not None:
+                            daily_deviation.append({"time": time_ms // 1000, "value": deviation})
 
         if interval == "1d" and len(target_rows) > 240:
             visible_start = int(target_rows[-240][0]) // 1000
@@ -1997,7 +2051,7 @@ async def chart_overlays(symbol: str = Query("BTCUSDT"), interval: str = Query("
             },
         }
         overlay_source = f"{service.market_source(market)} OHLCV · VWAP estimada por preço típico × volume base" if market == "perpetual" else f"{service.market_source(market)} klines quote volume / base volume"
-        return {"symbol": symbol, "interval": interval, "timezone": "UTC", "vwap": series, "previous": previous, "source": overlay_source, "receivedAt": int(time.time() * 1000)}
+        return {"symbol": symbol, "interval": interval, "timezone": "UTC", "vwap": series, "vwapBands": {"dailyDeviation": daily_deviation}, "previous": previous, "source": overlay_source, "receivedAt": int(time.time() * 1000)}
     except httpx.HTTPError as error:
         raise HTTPException(502, f"Unable to load anchored VWAP and previous period levels: {error}") from error
 

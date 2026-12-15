@@ -3,6 +3,7 @@ export type VwapPoint = { time: number; value: number };
 export type ChartOverlays = {
   symbol: string; interval: string; timezone: "UTC";
   vwap: { daily: VwapPoint[]; weekly: VwapPoint[]; monthly: VwapPoint[] };
+  vwapBands?: { dailyDeviation: VwapPoint[] };
   previous: { day: { high: number | null; low: number | null }; week: { high: number | null; low: number | null }; month: { high: number | null; low: number | null } };
   source: string; receivedAt: number;
 };

@@ -71,7 +71,7 @@ function buildSessionVolumeProfile(candles: Candle[]): SessionVolumeProfile | nu
   return { bins, val: bins[lower].low, vah: bins[upper].high, hvns };
 }
 
-export default function MarketChart({ candles, symbol, interval, zones, showGarch, showHv, showVolumeAnomalies, overlays, showVwaps, showPreviousLevels, showSessionVolumeProfile = false, monochrome = false, seriesStyle = "candles", signals, breakoutSignals, trendSignals = [], vwapDeviationSignals = [], riskRewardMode = false, riskRewardLevels, onRiskRewardPoint, onRiskRewardLevelChange }: { candles: Candle[]; symbol: string; interval: string; zones: VolatilityZones | null; showGarch: boolean; showHv: boolean; showVolumeAnomalies: boolean; overlays: ChartOverlays | null; showVwaps: boolean; showPreviousLevels: boolean; showSessionVolumeProfile?: boolean; monochrome?: boolean; seriesStyle?: "candles" | "line"; signals: ReversalSignal[]; breakoutSignals: BreakoutSignal[]; trendSignals?: TrendSignal[]; vwapDeviationSignals?: VwapDeviationSignal[]; riskRewardMode?: boolean; riskRewardLevels?: RiskRewardLevels; onRiskRewardPoint?: (price: number) => void; onRiskRewardLevelChange?: (level: RiskRewardLevel, price: number) => void }) {
+export default function MarketChart({ candles, symbol, interval, zones, showGarch, showHv, showVolumeAnomalies, overlays, showVwaps, showVwapBands = false, showPreviousLevels, showSessionVolumeProfile = false, monochrome = false, seriesStyle = "candles", signals, breakoutSignals, trendSignals = [], vwapDeviationSignals = [], riskRewardMode = false, riskRewardLevels, onRiskRewardPoint, onRiskRewardLevelChange }: { candles: Candle[]; symbol: string; interval: string; zones: VolatilityZones | null; showGarch: boolean; showHv: boolean; showVolumeAnomalies: boolean; overlays: ChartOverlays | null; showVwaps: boolean; showVwapBands?: boolean; showPreviousLevels: boolean; showSessionVolumeProfile?: boolean; monochrome?: boolean; seriesStyle?: "candles" | "line"; signals: ReversalSignal[]; breakoutSignals: BreakoutSignal[]; trendSignals?: TrendSignal[]; vwapDeviationSignals?: VwapDeviationSignal[]; riskRewardMode?: boolean; riskRewardLevels?: RiskRewardLevels; onRiskRewardPoint?: (price: number) => void; onRiskRewardLevelChange?: (level: RiskRewardLevel, price: number) => void }) {
   const host = useRef<HTMLDivElement>(null);
   const hasMultipleCandles = candles.length >= 2;
   const firstCandleTime = candles[0]?.time;
@@ -490,6 +490,20 @@ export default function MarketChart({ candles, symbol, interval, zones, showGarc
       addLine("VWAP S", "#4d9bff", matchingOverlays.vwap.weekly);
       addLine("VWAP M", "#bd82ff", matchingOverlays.vwap.monthly);
     }
+    if (matchingOverlays && showVwapBands) {
+      const deviations = new Map((matchingOverlays.vwapBands?.dailyDeviation ?? []).map(point => [point.time, point.value]));
+      const daily = matchingOverlays.vwap.daily.filter(point => deviations.has(point.time));
+      if (!showVwaps) addLine("VWAP D", monochrome ? "rgba(255,255,255,0.92)" : "#f0bd61", daily);
+      const colors = monochrome
+        ? ["rgba(225,225,225,0.78)", "rgba(195,195,195,0.68)", "rgba(165,165,165,0.58)"]
+        : ["#48d6c8", "#37a8dc", "#9876ff"];
+      for (let sigma = 1; sigma <= 3; sigma++) {
+        const upper = daily.map(point => ({ time: point.time, value: point.value + sigma * deviations.get(point.time)! }));
+        const lower = daily.map(point => ({ time: point.time, value: point.value - sigma * deviations.get(point.time)! }));
+        addLine(`VWAP +${sigma}σ`, colors[sigma - 1], upper, true);
+        addLine(`VWAP −${sigma}σ`, colors[sigma - 1], lower, true);
+      }
+    }
     if (matchingOverlays && showPreviousLevels) {
       const levels = [
         { title: "D−1 Máx", value: matchingOverlays.previous.day.high, color: "#e5ef4a" },
@@ -509,7 +523,7 @@ export default function MarketChart({ candles, symbol, interval, zones, showGarc
       if (currentChart) for (const series of referenceSeriesRef.current) currentChart.removeSeries(series);
       referenceSeriesRef.current = [];
     };
-  }, [firstCandleTime, lastCandleTime, hasMultipleCandles, overlays, showVwaps, showPreviousLevels, symbol, interval, monochrome]);
+  }, [firstCandleTime, lastCandleTime, hasMultipleCandles, overlays, showVwaps, showVwapBands, showPreviousLevels, symbol, interval, monochrome]);
 
   return <div className="market-chart-container">
     <div ref={host} aria-label={`Gráfico de candles de ${symbol}`} />
