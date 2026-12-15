@@ -71,7 +71,7 @@ function buildSessionVolumeProfile(candles: Candle[]): SessionVolumeProfile | nu
   return { bins, val: bins[lower].low, vah: bins[upper].high, hvns };
 }
 
-export default function MarketChart({ candles, symbol, interval, zones, showGarch, showHv, showVolumeAnomalies, overlays, showVwaps, showVwapBands = false, showPreviousLevels, showSessionVolumeProfile = false, monochrome = false, seriesStyle = "candles", signals, breakoutSignals, trendSignals = [], vwapDeviationSignals = [], riskRewardMode = false, riskRewardLevels, onRiskRewardPoint, onRiskRewardLevelChange }: { candles: Candle[]; symbol: string; interval: string; zones: VolatilityZones | null; showGarch: boolean; showHv: boolean; showVolumeAnomalies: boolean; overlays: ChartOverlays | null; showVwaps: boolean; showVwapBands?: boolean; showPreviousLevels: boolean; showSessionVolumeProfile?: boolean; monochrome?: boolean; seriesStyle?: "candles" | "line"; signals: ReversalSignal[]; breakoutSignals: BreakoutSignal[]; trendSignals?: TrendSignal[]; vwapDeviationSignals?: VwapDeviationSignal[]; riskRewardMode?: boolean; riskRewardLevels?: RiskRewardLevels; onRiskRewardPoint?: (price: number) => void; onRiskRewardLevelChange?: (level: RiskRewardLevel, price: number) => void }) {
+export default function MarketChart({ candles, symbol, interval, zones, showGarch, showHv, showVolumeAnomalies, overlays, showVwaps, showVwapBands = false, showPreviousLevels, showSessionVolumeProfile = false, showPreviousSessionProfile = false, monochrome = false, seriesStyle = "candles", signals, breakoutSignals, trendSignals = [], vwapDeviationSignals = [], riskRewardMode = false, riskRewardLevels, onRiskRewardPoint, onRiskRewardLevelChange }: { candles: Candle[]; symbol: string; interval: string; zones: VolatilityZones | null; showGarch: boolean; showHv: boolean; showVolumeAnomalies: boolean; overlays: ChartOverlays | null; showVwaps: boolean; showVwapBands?: boolean; showPreviousLevels: boolean; showSessionVolumeProfile?: boolean; showPreviousSessionProfile?: boolean; monochrome?: boolean; seriesStyle?: "candles" | "line"; signals: ReversalSignal[]; breakoutSignals: BreakoutSignal[]; trendSignals?: TrendSignal[]; vwapDeviationSignals?: VwapDeviationSignal[]; riskRewardMode?: boolean; riskRewardLevels?: RiskRewardLevels; onRiskRewardPoint?: (price: number) => void; onRiskRewardLevelChange?: (level: RiskRewardLevel, price: number) => void }) {
   const host = useRef<HTMLDivElement>(null);
   const hasMultipleCandles = candles.length >= 2;
   const firstCandleTime = candles[0]?.time;
@@ -89,6 +89,7 @@ export default function MarketChart({ candles, symbol, interval, zones, showGarc
   const drawSessionProfileRef = useRef<() => void>(() => {});
   sessionVolumeProfileRef.current = sessionVolumeProfile;
   const sessionProfileLinesRef = useRef<IPriceLine[]>([]);
+  const previousSessionProfileLinesRef = useRef<IPriceLine[]>([]);
   const riskRewardLinesRef = useRef<Partial<Record<RiskRewardLine, IPriceLine>>>({});
   const riskRewardLevelsRef = useRef<RiskRewardLevels | undefined>(riskRewardLevels);
   const onRiskRewardLevelChangeRef = useRef(onRiskRewardLevelChange);
@@ -175,6 +176,20 @@ export default function MarketChart({ candles, symbol, interval, zones, showGarc
       series.createPriceLine({ price: sessionVolumeProfile.vah, color: "#28d6c5", lineWidth: 2, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: "VP VAH" }),
     ];
   }, [showSessionVolumeProfile, sessionVolumeProfile, seriesStyle, monochrome]);
+
+  useEffect(() => {
+    const series = candleRef.current as { createPriceLine: (options: CreatePriceLineOptions) => IPriceLine; removePriceLine: (line: IPriceLine) => void } | null;
+    if (!series) return;
+    for (const line of previousSessionProfileLinesRef.current) series.removePriceLine(line);
+    previousSessionProfileLinesRef.current = [];
+    const profile = overlays?.symbol === symbol && overlays.interval === interval ? overlays.previousSessionProfile : null;
+    if (!showPreviousSessionProfile || !profile) return;
+    previousSessionProfileLinesRef.current = [
+      series.createPriceLine({ price: profile.val, color: monochrome ? "rgba(200,200,200,0.82)" : "#bd82ff", lineWidth: 2, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: "VP-1 VAL" }),
+      series.createPriceLine({ price: profile.poc, color: monochrome ? "rgba(255,255,255,0.94)" : "#f0bd61", lineWidth: 2, lineStyle: LineStyle.Solid, axisLabelVisible: true, title: "VP-1 POC" }),
+      series.createPriceLine({ price: profile.vah, color: monochrome ? "rgba(165,165,165,0.72)" : "#28d6c5", lineWidth: 2, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: "VP-1 VAH" }),
+    ];
+  }, [showPreviousSessionProfile, overlays, symbol, interval, seriesStyle, monochrome]);
 
   useEffect(() => {
     const chart = chartRef.current;

@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 import jwt
@@ -812,6 +813,8 @@ class MarketService:
             if path == "ticker":
                 return 8
             if path == "klines":
+                if "startTime" in params and "endTime" in params:
+                    return 300
                 return {"1m": 5, "3m": 5, "5m": 5, "15m": 8, "30m": 10, "1h": 12, "2h": 15, "4h": 20, "8h": 30, "12h": 30, "1d": 60, "3d": 60, "1w": 120, "1M": 180}.get(str(params.get("interval", "")), 0)
             if path == "trades":
                 return 2
@@ -1706,21 +1709,24 @@ async def tradfi_indicators(
         raise HTTPException(404, "Índice ou par Forex indisponível na BingX.")
     if interval not in {"1m", "5m", "15m", "30m", "1h", "4h", "1d"}:
         raise HTTPException(400, "Intervalo TradFi inválido.")
+    profile_start_ms, profile_end_ms = _previous_sao_paulo_session(int(time.time() * 1000))
     try:
         if instrument.get("category") in {"stocks", "rates"}:
             coin = instrument["coin"]
-            rows, daily_rows, hourly_rows, vwap_source_rows = await asyncio.gather(
+            rows, daily_rows, hourly_rows, vwap_source_rows, profile_rows = await asyncio.gather(
                 service.request(HYPERLIQUID_INFO_API, "klines", {"coin": coin, "interval": interval, "limit": 300}),
                 service.request(HYPERLIQUID_INFO_API, "klines", {"coin": coin, "interval": "1d", "limit": 400}),
                 service.request(HYPERLIQUID_INFO_API, "klines", {"coin": coin, "interval": "1h", "limit": 500}),
                 service.request(HYPERLIQUID_INFO_API, "klines", {"coin": coin, "interval": "5m", "limit": 301}),
+                _optional_profile_rows(service.request(HYPERLIQUID_INFO_API, "klines", {"coin": coin, "interval": "5m", "startTime": profile_start_ms, "endTime": profile_end_ms - 1, "limit": 500})),
             )
         else:
-            rows, daily_rows, hourly_rows, vwap_source_rows = await asyncio.gather(
+            rows, daily_rows, hourly_rows, vwap_source_rows, profile_rows = await asyncio.gather(
                 bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": interval, "limit": 300}, 20),
                 bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": "1d", "limit": 400}, 300),
                 bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": "1h", "limit": 500}, 60),
                 bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": "5m", "limit": 301}, 20),
+                _optional_profile_rows(bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": "5m", "startTime": profile_start_ms, "endTime": profile_end_ms - 1, "limit": 500}, 300)),
             )
 
         def normalize(row: Any) -> dict[str, Any]:
@@ -1855,7 +1861,8 @@ async def tradfi_indicators(
             "week": {"high": extreme(week_start - 7 * 86_400_000, week_start, "high", "high"), "low": extreme(week_start - 7 * 86_400_000, week_start, "low", "low")},
             "month": {"high": extreme(previous_month_start, month_start, "high", "high"), "low": extreme(previous_month_start, month_start, "low", "low")},
         }
-        overlays = {"symbol": symbol, "interval": interval, "timezone": "UTC", "vwap": series, "vwapBands": {"dailyDeviation": daily_deviation}, "previous": previous,
+        previous_profile = _volume_profile_levels(profile_rows)
+        overlays = {"symbol": symbol, "interval": interval, "timezone": "UTC", "vwap": series, "vwapBands": {"dailyDeviation": daily_deviation}, "previousSessionProfile": {"sessionStart": profile_start_ms // 1000, **previous_profile} if previous_profile else None, "previous": previous,
                     "source": f"{source_label} OHLCV · VWAP aproximada por preço típico e volume dos candles", "receivedAt": now_ms}
         return {"symbol": symbol, "interval": interval, "zones": zones, "overlays": overlays,
                 "reversal": reversal, "breakout": breakout, "trend": trend, "vwapDeviation": vwap_deviation, "receivedAt": now_ms,
@@ -1913,6 +1920,64 @@ def _period_starts(timestamp_ms: int) -> tuple[int, int, int]:
     month = day.replace(day=1)
     return int(day.timestamp() * 1000), int(week.timestamp() * 1000), int(month.timestamp() * 1000)
 
+def _previous_sao_paulo_session(timestamp_ms: int) -> tuple[int, int]:
+    zone = ZoneInfo("America/Sao_Paulo")
+    local_day = datetime.fromtimestamp(timestamp_ms / 1000, zone).date()
+    current_start = datetime.combine(local_day, datetime.min.time(), zone)
+    previous_start = current_start - timedelta(days=1)
+    return int(previous_start.timestamp() * 1000), int(current_start.timestamp() * 1000)
+
+def _volume_profile_levels(rows: list[Any]) -> dict[str, float] | None:
+    candles: list[tuple[float, float, float]] = []
+    for row in rows:
+        try:
+            if isinstance(row, dict):
+                high, low, volume = float(row["high"]), float(row["low"]), float(row.get("volume", 0))
+            else:
+                high, low, volume = float(row[2]), float(row[3]), float(row[5])
+            if high >= low and volume > 0:
+                candles.append((low, high, volume))
+        except (KeyError, IndexError, TypeError, ValueError):
+            continue
+    if not candles:
+        return None
+    minimum = min(item[0] for item in candles)
+    maximum = max(item[1] for item in candles)
+    if maximum <= minimum:
+        padding = max(abs(maximum) * 0.00001, 0.0000001)
+        minimum -= padding
+        maximum += padding
+    count = 48
+    step = (maximum - minimum) / count
+    volumes = [0.0] * count
+    for low, high, volume in candles:
+        low_index = max(0, min(count - 1, int((low - minimum) / step)))
+        high_index = max(low_index, min(count - 1, int((high - minimum) / step)))
+        share = volume / (high_index - low_index + 1)
+        for index in range(low_index, high_index + 1):
+            volumes[index] += share
+    poc_index = max(range(count), key=volumes.__getitem__)
+    lower = upper = poc_index
+    included = volumes[poc_index]
+    total = sum(volumes)
+    while included < total * 0.7 and (lower > 0 or upper < count - 1):
+        below = volumes[lower - 1] if lower > 0 else -1
+        above = volumes[upper + 1] if upper < count - 1 else -1
+        if above > below:
+            upper += 1
+            included += volumes[upper]
+        else:
+            lower -= 1
+            included += volumes[lower]
+    return {"val": minimum + lower * step, "poc": minimum + (poc_index + 0.5) * step, "vah": minimum + (upper + 1) * step}
+
+async def _optional_profile_rows(request_task: Any) -> list[Any]:
+    try:
+        return await request_task or []
+    except Exception as error:
+        log.warning("Previous session volume profile unavailable", extra={"error": str(error)})
+        return []
+
 def _vwap_add(totals: list[float], row: list[Any]) -> None:
     base_volume = float(row[5])
     quote_volume = float(row[7])
@@ -1950,11 +2015,14 @@ async def chart_overlays(symbol: str = Query("BTCUSDT"), interval: str = Query("
     base, path = service.base_and_path(market, "klines")
     try:
         now_ms = int(time.time() * 1000)
+        previous_session_start, current_session_start = _previous_sao_paulo_session(now_ms)
+        profile_task = _optional_profile_rows(service.request(base, path, {"symbol": symbol, "interval": "5m", "startTime": previous_session_start, "endTime": current_session_start - 1, "limit": 500}))
         intraday_moments_by_day: dict[int, list[float]] = {}
         if interval == "1d":
-            daily_rows, hourly_rows = await asyncio.gather(
+            daily_rows, hourly_rows, profile_rows = await asyncio.gather(
                 service.request(base, path, {"symbol": symbol, "interval": "1d", "limit": 500}),
                 service.request(base, path, {"symbol": symbol, "interval": "1h", "limit": 1500}),
+                profile_task,
             )
             target_rows = daily_rows
             source_rows = daily_rows
@@ -1966,10 +2034,11 @@ async def chart_overlays(symbol: str = Query("BTCUSDT"), interval: str = Query("
                 _vwap_variance_add(intraday_moments_by_day.setdefault(day_key, [0.0, 0.0, 0.0]), row)
         else:
             history_start = ((now_ms - 1470 * 3_600_000) // 86_400_000) * 86_400_000
-            target_rows, hourly_rows, daily_rows = await asyncio.gather(
+            target_rows, hourly_rows, daily_rows, profile_rows = await asyncio.gather(
                 service.request(base, path, {"symbol": symbol, "interval": interval, "limit": 240}),
                 service.request(base, path, {"symbol": symbol, "interval": "1h", "startTime": history_start, "limit": 1500}),
                 service.request(base, path, {"symbol": symbol, "interval": "1d", "limit": 500}),
+                profile_task,
             )
             source_rows = hourly_rows
             first_time_ms = int(target_rows[0][0]) if target_rows else now_ms
@@ -2051,7 +2120,7 @@ async def chart_overlays(symbol: str = Query("BTCUSDT"), interval: str = Query("
             },
         }
         overlay_source = f"{service.market_source(market)} OHLCV · VWAP estimada por preço típico × volume base" if market == "perpetual" else f"{service.market_source(market)} klines quote volume / base volume"
-        return {"symbol": symbol, "interval": interval, "timezone": "UTC", "vwap": series, "vwapBands": {"dailyDeviation": daily_deviation}, "previous": previous, "source": overlay_source, "receivedAt": int(time.time() * 1000)}
+        return {"symbol": symbol, "interval": interval, "timezone": "UTC", "vwap": series, "vwapBands": {"dailyDeviation": daily_deviation}, "previousSessionProfile": {"sessionStart": previous_session_start // 1000, **profile} if (profile := _volume_profile_levels(profile_rows)) else None, "previous": previous, "source": overlay_source, "receivedAt": int(time.time() * 1000)}
     except httpx.HTTPError as error:
         raise HTTPException(502, f"Unable to load anchored VWAP and previous period levels: {error}") from error
 

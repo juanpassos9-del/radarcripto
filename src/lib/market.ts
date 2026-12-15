@@ -4,6 +4,7 @@ export type ChartOverlays = {
   symbol: string; interval: string; timezone: "UTC";
   vwap: { daily: VwapPoint[]; weekly: VwapPoint[]; monthly: VwapPoint[] };
   vwapBands?: { dailyDeviation: VwapPoint[] };
+  previousSessionProfile?: { sessionStart: number; val: number; poc: number; vah: number } | null;
   previous: { day: { high: number | null; low: number | null }; week: { high: number | null; low: number | null }; month: { high: number | null; low: number | null } };
   source: string; receivedAt: number;
 };
