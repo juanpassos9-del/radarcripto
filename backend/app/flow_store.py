@@ -296,13 +296,16 @@ class FlowStore:
             )
             connection.commit()
 
-    def strategy_signal_history(self, session_key: str | None = None, market: str | None = None, symbol: str | None = None, strategy: str | None = None, limit: int = 500) -> list[dict[str, Any]]:
+    def strategy_signal_history(self, session_key: str | None = None, market: str | None = None, symbol: str | None = None, strategy: str | None = None, limit: int = 500, interval: str | None = None, start_time_ms: int | None = None) -> list[dict[str, Any]]:
         clauses: list[str] = []
         params: list[Any] = []
-        for column, value in (("session_key", session_key), ("market", market), ("symbol", symbol), ("strategy", strategy)):
+        for column, value in (("session_key", session_key), ("market", market), ("symbol", symbol), ("strategy", strategy), ("interval", interval)):
             if value:
                 clauses.append(f"{column} = {'%s' if self.storage == 'postgres' else '?'}")
                 params.append(value)
+        if start_time_ms is not None:
+            clauses.append(f"signal_time_ms >= {'%s' if self.storage == 'postgres' else '?'}")
+            params.append(start_time_ms)
         query = "SELECT market, symbol, interval, strategy, signal_time_ms, session_key, direction, price, payload FROM strategy_signals"
         if clauses:
             query += " WHERE " + " AND ".join(clauses)

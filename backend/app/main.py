@@ -1900,15 +1900,59 @@ async def strategy_signal_catalog(
     session: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     market: str | None = Query(None, pattern="^(spot|perpetual|tradfi)$"),
     symbol: str | None = Query(None, min_length=2, max_length=40),
+    interval: str | None = Query(None, min_length=2, max_length=3),
     strategy: str | None = Query(None, pattern="^(reversal|breakout|trend|dv)$"),
     limit: int = Query(500, ge=1, le=1000),
 ):
     if not service.flow_store:
         return {"signals": [], "session": session, "storage": "unavailable", "receivedAt": int(time.time() * 1000)}
-    if session is None:
-        session = datetime.now(ZoneInfo("America/Sao_Paulo")).date().isoformat()
-    signals = await asyncio.to_thread(service.flow_store.strategy_signal_history, session, market, symbol.upper() if symbol else None, strategy, limit)
-    return {"signals": signals, "session": session, "storage": service.flow_store.storage, "receivedAt": int(time.time() * 1000)}
+    if interval and market and not market_supports_interval(market, interval):
+        raise HTTPException(400, "Intervalo inválido para o mercado selecionado.")
+    normalized_symbol = symbol.upper() if symbol else None
+    start_time_ms = None
+    if session is None and market and normalized_symbol and interval:
+        interval_ms = (HYPERLIQUID_INTERVAL_MS if market == "perpetual" else {**HYPERLIQUID_INTERVAL_MS, "6h": 21_600_000}).get(interval)
+        if interval_ms:
+            retention_start = int(time.time() * 1000) - 90 * 86_400_000
+            start_time_ms = max(retention_start, int(time.time() * 1000) - 500 * interval_ms)
+
+    async def read_history() -> list[dict[str, Any]]:
+        return await asyncio.to_thread(
+            service.flow_store.strategy_signal_history, session, market, normalized_symbol, strategy, limit,
+            interval if market and normalized_symbol else None, start_time_ms,
+        )
+
+    signals = await read_history()
+    backfilled = False
+    current_session = datetime.now(ZoneInfo("America/Sao_Paulo")).date().isoformat()
+    if not signals and market and normalized_symbol and interval and (session is None or session == current_session):
+        # Signals are normally persisted when the chart asks each engine for data.
+        # On a fresh worker, or after signal storage is reset, rebuilding once on
+        # selection makes this catalog reflect the same recent chart candles.
+        strategies = (strategy,) if strategy else ("reversal", "breakout", "trend", "dv")
+        if market == "tradfi":
+            try:
+                await tradfi_indicators(normalized_symbol, interval)
+                backfilled = True
+            except Exception as error:
+                log.warning("On-demand TradFi signal history refresh failed", extra={"symbol": normalized_symbol, "interval": interval, "error": str(error)})
+        else:
+            handlers = {"reversal": reversal_signals, "breakout": breakout_signals, "trend": trend_signals, "dv": vwap_deviation_signals}
+            calls = [handlers[name](symbol=normalized_symbol, interval=interval, market=market) for name in strategies if name != "trend" or interval == "5m"]
+            outcomes = await asyncio.gather(*calls, return_exceptions=True)
+            backfilled = any(not isinstance(result, Exception) for result in outcomes)
+            for result in outcomes:
+                if isinstance(result, Exception):
+                    log.warning("On-demand signal history refresh failed", extra={"symbol": normalized_symbol, "interval": interval, "error": str(result)})
+        if backfilled:
+            signals = await read_history()
+    return {
+        "signals": signals, "session": session, "interval": interval,
+        "scope": "session" if session else "recent_chart_history",
+        "historyBars": 500 if start_time_ms is not None else None,
+        "backfilled": backfilled, "storage": service.flow_store.storage,
+        "receivedAt": int(time.time() * 1000),
+    }
 
 def _backtest_atr(candles: list[dict[str, Any]], index: int, period: int = 14) -> float | None:
     """Wilder ATR through the signal candle, requiring a full initial period."""
@@ -1952,18 +1996,23 @@ async def strategy_backtest(
     session: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     market: str = Query(..., pattern="^(spot|perpetual|tradfi)$"),
     symbol: str = Query(..., min_length=2, max_length=40),
+    interval: str = Query("5m", min_length=2, max_length=3),
     strategy: str | None = Query(None, pattern="^(reversal|breakout|trend|dv)$"),
     max_bars: int = Query(100, ge=1, le=500),
 ):
     """Replay all catalogued signals for one selected asset; never sends orders."""
     if not service.flow_store:
         raise HTTPException(503, "Catálogo de sinais indisponível.")
-    if session is None:
-        session = datetime.now(ZoneInfo("America/Sao_Paulo")).date().isoformat()
+    if not market_supports_interval(market, interval):
+        raise HTTPException(400, "Intervalo inválido para o mercado selecionado.")
     symbol = symbol.upper()
-    signals = await asyncio.to_thread(service.flow_store.strategy_signal_history, session, market, symbol, strategy, 1000)
+    interval_ms = (HYPERLIQUID_INTERVAL_MS if market == "perpetual" else {**HYPERLIQUID_INTERVAL_MS, "6h": 21_600_000}).get(interval)
+    start_time_ms = None
+    if session is None and interval_ms:
+        start_time_ms = max(int(time.time() * 1000) - 90 * 86_400_000, int(time.time() * 1000) - 500 * interval_ms)
+    signals = await asyncio.to_thread(service.flow_store.strategy_signal_history, session, market, symbol, strategy, 1000, interval, start_time_ms)
     if not signals:
-        return {"session": session, "results": [], "summary": {"total": 0, "closed": 0, "wins": 0, "losses": 0, "winRate": None, "netR": 0}, "maxBars": max_bars, "receivedAt": int(time.time() * 1000)}
+        return {"session": session, "interval": interval, "scope": "session" if session else "recent_chart_history", "historyBars": 500 if start_time_ms is not None else None, "results": [], "summary": {"total": 0, "closed": 0, "wins": 0, "losses": 0, "winRate": None, "netR": 0}, "maxBars": max_bars, "receivedAt": int(time.time() * 1000)}
 
     interval_ms = {**HYPERLIQUID_INTERVAL_MS, "6h": 21_600_000, "12h": 43_200_000, "1M": 2_592_000_000}
     groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
@@ -1981,7 +2030,7 @@ async def strategy_backtest(
         start_ms = max(0, earliest - 30 * bar_ms)
         end_ms = latest + (max_bars + 2) * bar_ms
         async with backtest_slots:
-            rows = await _backtest_candle_rows(market_value, symbol_value, timeframe, start_ms, end_ms, min(5000, max_bars + 80))
+            rows = await _backtest_candle_rows(market_value, symbol_value, timeframe, start_ms, end_ms, min(5000, max_bars + 580))
         return key, sorted(rows, key=lambda candle: candle["time"])
 
     loaded = await asyncio.gather(*(load_group(key, items) for key, items in groups.items()), return_exceptions=True)
@@ -2037,7 +2086,7 @@ async def strategy_backtest(
     closed = [item for item in results if item.get("r") is not None]
     wins = sum(1 for item in closed if item["r"] > 0)
     losses = sum(1 for item in closed if item["r"] <= 0)
-    return {"session": session, "results": results, "summary": {"total": len(results), "closed": len(closed), "wins": wins, "losses": losses, "winRate": (wins / len(closed) * 100) if closed else None, "netR": sum(float(item["r"]) for item in closed)}, "maxBars": max_bars, "receivedAt": int(time.time() * 1000)}
+    return {"session": session, "interval": interval, "scope": "session" if session else "recent_chart_history", "historyBars": 500 if start_time_ms is not None else None, "results": results, "summary": {"total": len(results), "closed": len(closed), "wins": wins, "losses": losses, "winRate": (wins / len(closed) * 100) if closed else None, "netR": sum(float(item["r"]) for item in closed)}, "maxBars": max_bars, "receivedAt": int(time.time() * 1000)}
 
 def _volume_profile_levels(rows: list[Any]) -> dict[str, float] | None:
     candles: list[tuple[float, float, float]] = []
