@@ -1950,21 +1950,18 @@ async def _backtest_candle_rows(market: str, symbol: str, interval: str, start_m
 @app.get("/api/strategy-backtest")
 async def strategy_backtest(
     session: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
-    market: str | None = Query(None, pattern="^(spot|perpetual|tradfi)$"),
-    symbol: str | None = Query(None, min_length=2, max_length=40),
+    market: str = Query(..., pattern="^(spot|perpetual|tradfi)$"),
+    symbol: str = Query(..., min_length=2, max_length=40),
     strategy: str | None = Query(None, pattern="^(reversal|breakout|trend|dv)$"),
-    symbols: str | None = Query(None, max_length=12000),
     max_bars: int = Query(100, ge=1, le=500),
 ):
-    """Replay catalogued signal candles against historical OHLCV; never sends orders."""
+    """Replay all catalogued signals for one selected asset; never sends orders."""
     if not service.flow_store:
         raise HTTPException(503, "Catálogo de sinais indisponível.")
     if session is None:
         session = datetime.now(ZoneInfo("America/Sao_Paulo")).date().isoformat()
-    selected_symbols = {value.strip().upper() for value in (symbols or "").split(",") if value.strip()}
-    signals = await asyncio.to_thread(service.flow_store.strategy_signal_history, session, market, symbol.upper() if symbol else None, strategy, 1000)
-    if selected_symbols:
-        signals = [item for item in signals if item["symbol"].upper() in selected_symbols]
+    symbol = symbol.upper()
+    signals = await asyncio.to_thread(service.flow_store.strategy_signal_history, session, market, symbol, strategy, 1000)
     if not signals:
         return {"session": session, "results": [], "summary": {"total": 0, "closed": 0, "wins": 0, "losses": 0, "winRate": None, "netR": 0}, "maxBars": max_bars, "receivedAt": int(time.time() * 1000)}
 

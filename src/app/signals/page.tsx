@@ -11,6 +11,7 @@ type CatalogSignal = {
 type CatalogResponse = { signals: CatalogSignal[]; session: string; storage: string; receivedAt: number };
 type BacktestResult = { market: string; symbol: string; interval: string; strategy: string; time: number; direction: string; entry: number; status: "target" | "stop" | "timeout" | "pending" | "unavailable"; atr?: number; stop?: number; target?: number; exit?: number; exitTime?: number; bars?: number; r?: number; note?: string };
 type BacktestResponse = { session: string; results: BacktestResult[]; summary: { total: number; closed: number; wins: number; losses: number; winRate: number | null; netR: number }; maxBars: number };
+type AssetOption = { market: string; symbol: string; category: string; name: string };
 const strategyNames: Record<string, string> = { reversal: "Reversão", breakout: "Rompimento", trend: "TREND", dv: "DV" };
 const marketNames: Record<string, string> = { perpetual: "Perpétuo", tradfi: "Índices & Forex", spot: "Spot" };
 const classNames: Record<string, string> = { crypto: "Cripto", indices: "Índices", forex: "Moedas", commodities: "Commodities", stocks: "Stocks", rates: "Juros", tradfi: "Outros TradFi" };
@@ -20,10 +21,12 @@ const priceFormat = new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 2, m
 export default function SignalsPage() {
   const [session, setSession] = useState("");
   const [market, setMarket] = useState("");
-  const [symbol, setSymbol] = useState("");
+  const [selectedAsset, setSelectedAsset] = useState("");
   const [strategy, setStrategy] = useState("");
   const [assetClass, setAssetClass] = useState("");
   const [categories, setCategories] = useState<Record<string, string>>({});
+  const [assetOptions, setAssetOptions] = useState<AssetOption[]>([]);
+  const [assetsLoading, setAssetsLoading] = useState(true);
   const [data, setData] = useState<CatalogResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -32,12 +35,14 @@ export default function SignalsPage() {
   const [backtestError, setBacktestError] = useState("");
   const [maxBars, setMaxBars] = useState(100);
 
+  const selectedOption = assetOptions.find(item => `${item.market}:${item.symbol}` === selectedAsset);
+  const filteredAssets = assetOptions.filter(item => (!market || item.market === market) && (!assetClass || item.category === assetClass));
+
   const load = useCallback(async () => {
+    if (!selectedOption) { setData(null); setError(""); setBacktest(null); return; }
     setLoading(true);
-    const params = new URLSearchParams({ limit: "1000" });
+    const params = new URLSearchParams({ limit: "1000", market: selectedOption.market, symbol: selectedOption.symbol });
     if (session) params.set("session", session);
-    if (market) params.set("market", market);
-    if (symbol.trim()) params.set("symbol", symbol.trim().toUpperCase());
     if (strategy) params.set("strategy", strategy);
     try {
       setData(await getJson<CatalogResponse>(`/api/strategy-signals?${params}`));
@@ -45,18 +50,32 @@ export default function SignalsPage() {
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Falha ao carregar o catálogo.");
     } finally { setLoading(false); }
-  }, [session, market, symbol, strategy]);
+  }, [session, selectedOption, strategy]);
 
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
-    getJson<{ instruments: Array<{ symbol: string; category: string }> }>("/api/tradfi/contracts")
-      .then(result => setCategories(Object.fromEntries(result.instruments.map(item => [item.symbol.toUpperCase(), item.category]))))
-      .catch(() => setCategories({}));
+    let active = true;
+    const loadAssets = async () => {
+      setAssetsLoading(true);
+      const [markets, contracts] = await Promise.allSettled([
+        getJson<{ markets: Array<{ symbol: string }> }>("/api/markets?market=perpetual"),
+        getJson<{ instruments: Array<{ symbol: string; name?: string; category: string }> }>("/api/tradfi/contracts"),
+      ]);
+      if (!active) return;
+      const crypto = markets.status === "fulfilled" ? markets.value.markets.flatMap(item => [
+        { market: "perpetual", symbol: item.symbol, category: "crypto", name: `${item.symbol} · Perpétuo` },
+        { market: "spot", symbol: item.symbol, category: "crypto", name: `${item.symbol} · Spot` },
+      ]) : [];
+      const tradfi = contracts.status === "fulfilled" ? contracts.value.instruments.map(item => ({ market: "tradfi", symbol: item.symbol, category: item.category, name: `${item.name ?? item.symbol} · ${item.symbol}` })) : [];
+      const categoryMap = Object.fromEntries(tradfi.map(item => [item.symbol.toUpperCase(), item.category]));
+      setCategories(categoryMap);
+      setAssetOptions([...crypto, ...tradfi].sort((a, b) => classOrder.indexOf(a.category) - classOrder.indexOf(b.category) || a.name.localeCompare(b.name)));
+      setAssetsLoading(false);
+    };
+    void loadAssets();
+    return () => { active = false; };
   }, []);
-  useEffect(() => {
-    const timer = window.setInterval(() => { void load(); }, 60_000);
-    return () => window.clearInterval(timer);
-  }, [load]);
+  useEffect(() => { void load(); }, [load]);
 
   const visibleSignals = (data?.signals ?? []).filter(signal => {
     const group = signal.market === "tradfi" ? categories[signal.symbol.toUpperCase()] ?? "tradfi" : "crypto";
@@ -67,12 +86,10 @@ export default function SignalsPage() {
     .filter(([, signals]) => signals.length > 0);
 
   const runBacktest = async () => {
-    if (!visibleSignals.length) return;
+    if (!selectedOption || !visibleSignals.length) return;
     setBacktesting(true); setBacktestError(""); setBacktest(null);
-    const params = new URLSearchParams({ max_bars: String(maxBars), symbols: [...new Set(visibleSignals.map(item => item.symbol))].join(",") });
+    const params = new URLSearchParams({ max_bars: String(maxBars), market: selectedOption.market, symbol: selectedOption.symbol });
     if (session) params.set("session", session);
-    if (market) params.set("market", market);
-    if (symbol.trim()) params.set("symbol", symbol.trim().toUpperCase());
     if (strategy) params.set("strategy", strategy);
     try { setBacktest(await getJson<BacktestResponse>(`/api/strategy-backtest?${params}`)); }
     catch (reason) { setBacktestError(reason instanceof Error ? reason.message : "Falha ao executar o backtest."); }
@@ -101,25 +118,25 @@ export default function SignalsPage() {
       <nav className="nav"><Link href="/">Terminal</Link><Link href="/tradfi">Índices &amp; Forex</Link><Link href="/macro">Macro Quant</Link><Link className="active" href="/signals">Painel de sinais</Link></nav>
     </header>
     <div className="wrap signals-wrap">
-      <div className="heading"><div><span className="eyebrow">NEXUS · ESTRATÉGIAS</span><h1>Painel de sinais</h1></div><div className="headmeta"><span className="badge">{visibleSignals.length} eventos</span><button className="tinybtn" onClick={() => void load()} disabled={loading}>{loading ? "Atualizando…" : "Atualizar"}</button></div></div>
+      <div className="heading"><div><span className="eyebrow">NEXUS · ESTRATÉGIAS</span><h1>Painel de sinais</h1></div><div className="headmeta"><span className="badge">{visibleSignals.length} eventos</span><button className="tinybtn" onClick={() => void load()} disabled={loading || !selectedOption}>{loading ? "Atualizando…" : "Atualizar"}</button></div></div>
       <section className="panel signals-panel">
         <div className="signals-filters">
           <label>Sessão<input type="date" value={session} onChange={event => setSession(event.target.value)} aria-label="Filtrar por data da sessão" /></label>
-          <label>Classe<select value={assetClass} onChange={event => setAssetClass(event.target.value)}><option value="">Todas</option>{classOrder.slice(0, -1).map(value => <option key={value} value={value}>{classNames[value]}</option>)}</select></label>
-          <label>Mercado<select value={market} onChange={event => setMarket(event.target.value)}><option value="">Todos</option><option value="perpetual">Perpétuo</option><option value="tradfi">Índices &amp; Forex</option><option value="spot">Spot</option></select></label>
-          <label>Ativo<input value={symbol} onChange={event => setSymbol(event.target.value)} placeholder="Ex.: BTCUSDT" /></label>
+          <label>Classe<select value={assetClass} onChange={event => { setAssetClass(event.target.value); setSelectedAsset(""); }}><option value="">Todas</option>{classOrder.slice(0, -1).map(value => <option key={value} value={value}>{classNames[value]}</option>)}</select></label>
+          <label>Mercado<select value={market} onChange={event => { setMarket(event.target.value); setSelectedAsset(""); }}><option value="">Todos</option><option value="perpetual">Perpétuo</option><option value="tradfi">Índices &amp; Forex</option><option value="spot">Spot</option></select></label>
+          <label>Ativo<select value={selectedAsset} onChange={event => setSelectedAsset(event.target.value)} disabled={assetsLoading}><option value="">{assetsLoading ? "Carregando ativos…" : "Selecione um ativo"}</option>{classOrder.map(group => { const options = filteredAssets.filter(item => item.category === group); return options.length ? <optgroup key={group} label={classNames[group]}>{options.map(item => <option key={`${item.market}:${item.symbol}`} value={`${item.market}:${item.symbol}`}>{item.name}</option>)}</optgroup> : null; })}</select></label>
           <label>Estratégia<select value={strategy} onChange={event => setStrategy(event.target.value)}><option value="">Todas</option><option value="reversal">Reversão</option><option value="breakout">Rompimento</option><option value="dv">DV</option><option value="trend">TREND</option></select></label>
-          <button className="tinybtn signals-clear" onClick={() => { setSession(""); setAssetClass(""); setMarket(""); setSymbol(""); setStrategy(""); }}>Limpar filtros</button>
+          <button className="tinybtn signals-clear" onClick={() => { setSession(""); setAssetClass(""); setMarket(""); setSelectedAsset(""); setStrategy(""); }}>Limpar filtros</button>
         </div>
-        {error ? <div className="signals-state signals-error">Não foi possível carregar os sinais: {error}</div> : loading && !data ? <div className="signals-state">Carregando sinais da sessão…</div> : visibleSignals.length ? <>
+        {error ? <div className="signals-state signals-error">Não foi possível carregar os sinais: {error}</div> : !selectedOption ? <div className="signals-state"><strong>Selecione um ativo para analisar.</strong><span>O painel não carrega uma lista geral. Escolha um instrumento e veja todos os sinais catalogados para ele na sessão selecionada.</span></div> : loading && !data ? <div className="signals-state">Carregando sinais de {selectedOption.name}…</div> : visibleSignals.length ? <>
           <div className="signals-summary"><span>Sessão: <strong>{data?.session}</strong> · Horário de São Paulo (UTC−3)</span><span>Atualização automática a cada minuto</span></div>
-          <div className="signals-backtest-controls"><div><strong>Backtest dos sinais visíveis</strong><span>Entrada no fechamento do candle do sinal · ATR(14) Wilder · sem taxas ou slippage</span></div><label>Máx. candles<input type="number" min={1} max={500} value={maxBars} onChange={event => setMaxBars(Math.max(1, Math.min(500, Number(event.target.value) || 1)))} /></label><button className="tinybtn" onClick={() => void runBacktest()} disabled={backtesting || !visibleSignals.length}>{backtesting ? "Calculando…" : "Executar backtest"}</button></div>
+          <div className="signals-backtest-controls"><div><strong>Backtest · {selectedOption.name}</strong><span>Todos os sinais catalogados deste ativo na sessão escolhida · ATR(14) Wilder · sem taxas ou slippage</span></div><label>Máx. candles<input type="number" min={1} max={500} value={maxBars} onChange={event => setMaxBars(Math.max(1, Math.min(500, Number(event.target.value) || 1)))} /></label><button className="tinybtn" onClick={() => void runBacktest()} disabled={backtesting || !visibleSignals.length}>{backtesting ? "Calculando…" : "Executar backtest"}</button></div>
           {backtestError && <div className="signals-state signals-error">Backtest indisponível: {backtestError}</div>}
           {backtest && <div className="signals-backtest-summary"><span><strong>{backtest.summary.total}</strong> sinais</span><span><strong>{backtest.summary.closed}</strong> encerrados</span><span>Acerto <strong>{backtest.summary.winRate === null ? "—" : `${backtest.summary.winRate.toFixed(1)}%`}</strong></span><span>Resultado <strong className={backtest.summary.netR >= 0 ? "positive" : "negative"}>{backtest.summary.netR > 0 ? "+" : ""}{backtest.summary.netR.toFixed(2)}R</strong></span><small>Stop = 2 ATR; alvo = 3 ATR (1,5R). Se stop e alvo forem tocados no mesmo candle, conta o stop. Operações sem desfecho após {backtest.maxBars} candles saem no fechamento; operações com histórico incompleto ficam abertas.</small></div>}
           <div className="signals-groups">{groupedSignals.map(([group, signals]) => <section className="signals-class-group" key={group}><header><strong>{classNames[group]}</strong><span>{signals.length} sinais</span></header>{renderTable(signals)}</section>)}</div>
-        </> : <div className="signals-state"><strong>{data?.signals.length ? "Nenhum sinal corresponde aos filtros." : "Nenhum sinal catalogado nesta sessão."}</strong><span>{data?.signals.length ? "Ajuste a classe ou limpe os filtros para ver outros ativos." : "Os sinais aparecem aqui depois que os gráficos consultarem as estratégias para os ativos acompanhados."}</span></div>}
+        </> : <div className="signals-state"><strong>{data?.signals.length ? "Nenhum sinal corresponde aos filtros." : "Nenhum sinal catalogado para este ativo nesta sessão."}</strong><span>{data?.signals.length ? "Ajuste a estratégia ou escolha outra sessão." : "Altere a data da sessão ou selecione outro ativo."}</span></div>}
       </section>
-      <p className="signals-footnote">O painel registra sinais confirmados calculados pelos motores existentes. O backtest usa candles históricos da fonte do ativo, não envia ordens e não consulta ativos em segundo plano.</p>
+      <p className="signals-footnote">O painel registra sinais confirmados calculados pelos motores existentes. O backtest avalia todos os sinais encontrados para o ativo selecionado na sessão escolhida. Ele usa candles históricos, não envia ordens e não consulta ativos em segundo plano.</p>
     </div>
   </main>;
 }
