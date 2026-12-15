@@ -185,9 +185,9 @@ export default function MarketChart({ candles, symbol, interval, zones, showGarc
     const profile = overlays?.symbol === symbol && overlays.interval === interval ? overlays.previousSessionProfile : null;
     if (!showPreviousSessionProfile || !profile) return;
     previousSessionProfileLinesRef.current = [
-      series.createPriceLine({ price: profile.val, color: monochrome ? "rgba(200,200,200,0.82)" : "#bd82ff", lineWidth: 2, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: "VP-1 VAL" }),
-      series.createPriceLine({ price: profile.poc, color: monochrome ? "rgba(255,255,255,0.94)" : "#f0bd61", lineWidth: 2, lineStyle: LineStyle.Solid, axisLabelVisible: true, title: "VP-1 POC" }),
-      series.createPriceLine({ price: profile.vah, color: monochrome ? "rgba(165,165,165,0.72)" : "#28d6c5", lineWidth: 2, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: "VP-1 VAH" }),
+      series.createPriceLine({ price: profile.val, color: "#ffffff", lineWidth: 3, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: "VP-1 VAL" }),
+      series.createPriceLine({ price: profile.poc, color: "#ff4fa3", lineWidth: 3, lineStyle: LineStyle.Solid, axisLabelVisible: true, title: "VP-1 POC" }),
+      series.createPriceLine({ price: profile.vah, color: "#ffffff", lineWidth: 3, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: "VP-1 VAH" }),
     ];
   }, [showPreviousSessionProfile, overlays, symbol, interval, seriesStyle, monochrome]);
 
