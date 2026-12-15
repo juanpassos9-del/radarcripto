@@ -99,6 +99,15 @@ class FlowStore:
                 """)
                 cursor.execute("CREATE INDEX IF NOT EXISTS idx_tradfi_price_samples_time ON tradfi_price_samples(sample_time_ms DESC)")
                 cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS strategy_signals (
+                        market TEXT NOT NULL, symbol TEXT NOT NULL, interval TEXT NOT NULL,
+                        strategy TEXT NOT NULL, signal_time_ms BIGINT NOT NULL, session_key TEXT NOT NULL,
+                        direction TEXT NOT NULL, price DOUBLE PRECISION NOT NULL, payload JSONB NOT NULL,
+                        PRIMARY KEY (market, symbol, interval, strategy, signal_time_ms)
+                    )
+                """)
+                cursor.execute("CREATE INDEX IF NOT EXISTS idx_strategy_signals_session ON strategy_signals(session_key, signal_time_ms DESC)")
+                cursor.execute("""
                     CREATE OR REPLACE FUNCTION nexus_update_flow_minute_bar() RETURNS trigger AS $$
                     BEGIN
                         INSERT INTO flow_minute_bars (
@@ -185,6 +194,15 @@ class FlowStore:
                 )
             """)
             connection.execute("CREATE INDEX IF NOT EXISTS idx_tradfi_price_samples_time ON tradfi_price_samples(sample_time_ms DESC)")
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS strategy_signals (
+                    market TEXT NOT NULL, symbol TEXT NOT NULL, interval TEXT NOT NULL,
+                    strategy TEXT NOT NULL, signal_time_ms INTEGER NOT NULL, session_key TEXT NOT NULL,
+                    direction TEXT NOT NULL, price REAL NOT NULL, payload TEXT NOT NULL,
+                    PRIMARY KEY (market, symbol, interval, strategy, signal_time_ms)
+                )
+            """)
+            connection.execute("CREATE INDEX IF NOT EXISTS idx_strategy_signals_session ON strategy_signals(session_key, signal_time_ms DESC)")
             connection.execute("DROP TRIGGER IF EXISTS trg_flow_trade_minute_bar")
             connection.execute("""
                 CREATE TRIGGER trg_flow_trade_minute_bar AFTER INSERT ON flow_trades BEGIN
@@ -221,6 +239,7 @@ class FlowStore:
             aggregate_cutoff = int(time.time() * 1000) - self.aggregate_retention_days * 86_400_000
             connection.execute("DELETE FROM flow_minute_bars WHERE bucket_time_ms < ?", (aggregate_cutoff,))
             connection.execute("DELETE FROM tradfi_price_samples WHERE sample_time_ms < ?", (int(time.time() * 1000) - 7 * 86_400_000,))
+            connection.execute("DELETE FROM strategy_signals WHERE signal_time_ms < ?", (int(time.time() * 1000) - 90 * 86_400_000,))
             connection.execute("PRAGMA incremental_vacuum(10000)")
             connection.commit()
 
@@ -233,6 +252,7 @@ class FlowStore:
                 cursor.execute("DELETE FROM flow_trades WHERE event_time_ms < %s", (cutoff,))
                 cursor.execute("DELETE FROM flow_minute_bars WHERE bucket_time_ms < %s", (aggregate_cutoff,))
                 cursor.execute("DELETE FROM tradfi_price_samples WHERE sample_time_ms < %s", (tradfi_cutoff,))
+                cursor.execute("DELETE FROM strategy_signals WHERE signal_time_ms < %s", (int(time.time() * 1000) - 90 * 86_400_000,))
             return
         with sqlite3.connect(self.path, timeout=10) as connection:
             connection.execute("DELETE FROM flow_trades WHERE event_time_ms < ?", (cutoff,))
@@ -257,6 +277,50 @@ class FlowStore:
                 samples,
             )
             connection.commit()
+
+    def save_strategy_signals(self, rows: list[tuple[str, str, str, str, int, str, str, float, str]]) -> None:
+        if not rows:
+            return
+        if self.storage == "postgres":
+            with self.db_lock, self.pg_connection.cursor() as cursor:
+                cursor.executemany(
+                    "INSERT INTO strategy_signals(market, symbol, interval, strategy, signal_time_ms, session_key, direction, price, payload) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb) ON CONFLICT DO NOTHING",
+                    rows,
+                )
+            return
+        with sqlite3.connect(self.path, timeout=10) as connection:
+            connection.executemany(
+                "INSERT OR IGNORE INTO strategy_signals(market, symbol, interval, strategy, signal_time_ms, session_key, direction, price, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rows,
+            )
+            connection.commit()
+
+    def strategy_signal_history(self, session_key: str | None = None, market: str | None = None, symbol: str | None = None, strategy: str | None = None, limit: int = 500) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        for column, value in (("session_key", session_key), ("market", market), ("symbol", symbol), ("strategy", strategy)):
+            if value:
+                clauses.append(f"{column} = {'%s' if self.storage == 'postgres' else '?'}")
+                params.append(value)
+        query = "SELECT market, symbol, interval, strategy, signal_time_ms, session_key, direction, price, payload FROM strategy_signals"
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += f" ORDER BY signal_time_ms DESC LIMIT {'%s' if self.storage == 'postgres' else '?'}"
+        params.append(limit)
+        if self.storage == "postgres":
+            with self.db_lock, self.pg_connection.cursor() as cursor:
+                cursor.execute(query, tuple(params))
+                rows = cursor.fetchall()
+        else:
+            if not self.path.exists():
+                return []
+            with sqlite3.connect(self.path, timeout=5) as connection:
+                rows = connection.execute(query, tuple(params)).fetchall()
+        result = []
+        for market_value, symbol_value, interval_value, strategy_value, time_ms, session, direction, price, payload in rows:
+            details = json.loads(payload) if isinstance(payload, str) else payload
+            result.append({"market": market_value, "symbol": symbol_value, "interval": interval_value, "strategy": strategy_value, "time": int(time_ms), "session": session, "direction": direction, "price": float(price), "details": details})
+        return result
 
     def tradfi_price_history(self, symbols: list[str], start_ms: int) -> dict[str, list[dict[str, Any]]]:
         if not symbols:

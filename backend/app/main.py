@@ -1728,6 +1728,10 @@ async def tradfi_indicators(
             close_extreme=dv_close_extreme, average_periods=dv_average_periods,
             vwap_interval_ms=300_000,
         )
+        await _catalog_signal_result("tradfi", symbol, interval, "reversal", reversal)
+        await _catalog_signal_result("tradfi", symbol, interval, "breakout", breakout)
+        await _catalog_signal_result("tradfi", symbol, interval, "trend", trend)
+        await _catalog_signal_result("tradfi", symbol, interval, "dv", vwap_deviation)
 
         # Candle VWAP is an OHLCV estimate, not trade-by-trade VWAP. Seed the
         # visible curves with prior daily candles from the active UTC period.
@@ -1868,6 +1872,42 @@ def _previous_sao_paulo_session(timestamp_ms: int) -> tuple[int, int]:
     current_start = datetime.combine(local_day, datetime.min.time(), zone)
     previous_start = current_start - timedelta(days=1)
     return int(previous_start.timestamp() * 1000), int(current_start.timestamp() * 1000)
+
+async def _catalog_signal_result(market: str, symbol: str, interval: str, strategy: str, result: dict[str, Any]) -> None:
+    if not service.flow_store:
+        return
+    zone = ZoneInfo("America/Sao_Paulo")
+    rows = []
+    for signal in result.get("signals", []):
+        if signal.get("qualified") is False:
+            continue
+        signal_time = int(signal.get("time", 0))
+        price = signal.get("price")
+        if signal_time <= 0 or price is None:
+            continue
+        time_ms = signal_time * 1000
+        session_key = datetime.fromtimestamp(time_ms / 1000, zone).date().isoformat()
+        rows.append((market, symbol.upper(), interval, strategy, time_ms, session_key, str(signal.get("direction", "")), float(price), json.dumps(signal, separators=(",", ":"))))
+    if rows:
+        try:
+            await asyncio.to_thread(service.flow_store.save_strategy_signals, rows)
+        except Exception:
+            log.exception("Unable to persist %s signals for %s (%s)", strategy, symbol, market)
+
+@app.get("/api/strategy-signals")
+async def strategy_signal_catalog(
+    session: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    market: str | None = Query(None, pattern="^(spot|perpetual|tradfi)$"),
+    symbol: str | None = Query(None, min_length=2, max_length=40),
+    strategy: str | None = Query(None, pattern="^(reversal|breakout|trend|dv)$"),
+    limit: int = Query(500, ge=1, le=1000),
+):
+    if not service.flow_store:
+        return {"signals": [], "session": session, "storage": "unavailable", "receivedAt": int(time.time() * 1000)}
+    if session is None:
+        session = datetime.now(ZoneInfo("America/Sao_Paulo")).date().isoformat()
+    signals = await asyncio.to_thread(service.flow_store.strategy_signal_history, session, market, symbol.upper() if symbol else None, strategy, limit)
+    return {"signals": signals, "session": session, "storage": service.flow_store.storage, "receivedAt": int(time.time() * 1000)}
 
 def _volume_profile_levels(rows: list[Any]) -> dict[str, float] | None:
     candles: list[tuple[float, float, float]] = []
@@ -2115,12 +2155,14 @@ async def reversal_signals(
                 history = [{"time": int(row[0] // 1000), "close": float(row[4])} for row in daily_rows[:day_index + 2]]
                 zones_cache[day_index] = calculate_zones(symbol, history)
             zones_by_candle.append(zones_cache[day_index])
-        return build_reversal_signals(
+        result = build_reversal_signals(
             symbol, interval, candles, zones_by_candle,
             min_sigma=min_sigma, touch_tolerance=touch_tolerance, min_score=min_score, cooldown=cooldown,
             buy_enabled=buy_enabled, sell_enabled=sell_enabled,
             garch_enabled=garch_enabled, hv_enabled=hv_enabled, volume_enabled=volume_enabled,
         )
+        await _catalog_signal_result(market, symbol, interval, "reversal", result)
+        return result
     except (httpx.HTTPError, KeyError, ValueError, IndexError) as error:
         raise HTTPException(502, f"Unable to calculate reversal signals: {error}") from error
 
@@ -2233,12 +2275,14 @@ async def breakout_signals(
             {"time": int(row[0] // 1000), "open": float(row[1]), "high": float(row[2]), "low": float(row[3]), "close": float(row[4]), "volume": float(row[5])}
             for row in rows[:-1]
         ]
-        return build_breakout_signals(
+        result = build_breakout_signals(
             symbol, interval, candles, compression_percentile=compression_percentile,
             range_lookback=range_lookback, volume_lookback=volume_lookback,
             volume_multiple=volume_multiple, breakout_atr_multiple=breakout_atr_multiple, cooldown=cooldown,
             buy_enabled=buy_enabled, sell_enabled=sell_enabled,
         )
+        await _catalog_signal_result(market, symbol, interval, "breakout", result)
+        return result
     except (httpx.HTTPError, KeyError, ValueError, IndexError) as error:
         raise HTTPException(502, f"Unable to calculate breakout signals: {error}") from error
 
@@ -2260,7 +2304,9 @@ async def trend_signals(
             {"time": int(row[0] // 1000), "open": float(row[1]), "high": float(row[2]), "low": float(row[3]), "close": float(row[4]), "volume": float(row[5])}
             for row in rows or [] if int(row[6]) + 1 <= now_ms
         ]
-        return build_trend_signals(symbol, interval, candles)
+        result = build_trend_signals(symbol, interval, candles)
+        await _catalog_signal_result(market, symbol, interval, "trend", result)
+        return result
     except (httpx.HTTPError, KeyError, ValueError, IndexError, TypeError) as error:
         raise HTTPException(502, f"Unable to calculate TREND signals: {error}") from error
 
@@ -2309,13 +2355,15 @@ async def vwap_deviation_signals(
                 "low": float(row[3]), "close": float(row[4]), "volume": volume,
                 "vwapPrice": quote_volume / volume if volume > 0 and quote_volume > 0 else None,
             })
-        return build_vwap_deviation_signals(
+        result = build_vwap_deviation_signals(
             symbol, interval, candles, vwap_candles, volume_high=volume_high,
             volume_low=volume_low, spread_wide=spread_wide, spread_narrow=spread_narrow,
             close_extreme=close_extreme, average_periods=average_periods,
             signal_start_ms=day_start_ms,
             source=f"{service.market_source(market)} OHLCV · volume cotado/base",
         )
+        await _catalog_signal_result(market, symbol, interval, "dv", result)
+        return result
     except (httpx.HTTPError, HTTPException, KeyError, ValueError, IndexError, TypeError) as error:
         raise HTTPException(502, f"Não foi possível calcular o DV com os candles disponíveis: {error}") from error
 
