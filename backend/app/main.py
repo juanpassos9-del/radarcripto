@@ -1637,6 +1637,7 @@ async def tradfi_candles(symbol: str = Query(...), interval: str = Query("5m"), 
 @app.get("/api/tradfi/indicators")
 async def tradfi_indicators(
     symbol: str = Query(...), interval: str = Query("5m"),
+    history_limit: int = Query(300, ge=20, le=1000),
     dv_volume_high: float = Query(1.8, ge=1, le=10),
     dv_volume_low: float = Query(0.7, ge=0, le=2),
     dv_spread_wide: float = Query(1.5, ge=0.1, le=10),
@@ -1661,7 +1662,7 @@ async def tradfi_indicators(
         if instrument.get("category") in {"stocks", "rates"}:
             coin = instrument["coin"]
             rows, daily_rows, hourly_rows, vwap_source_rows, profile_rows = await asyncio.gather(
-                service.request(HYPERLIQUID_INFO_API, "klines", {"coin": coin, "interval": interval, "limit": 300}),
+                service.request(HYPERLIQUID_INFO_API, "klines", {"coin": coin, "interval": interval, "limit": history_limit}),
                 service.request(HYPERLIQUID_INFO_API, "klines", {"coin": coin, "interval": "1d", "limit": 400}),
                 service.request(HYPERLIQUID_INFO_API, "klines", {"coin": coin, "interval": "1h", "limit": 500}),
                 service.request(HYPERLIQUID_INFO_API, "klines", {"coin": coin, "interval": "5m", "limit": 301}),
@@ -1669,7 +1670,7 @@ async def tradfi_indicators(
             )
         else:
             rows, daily_rows, hourly_rows, vwap_source_rows, profile_rows = await asyncio.gather(
-                bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": interval, "limit": 300}, 20),
+                bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": interval, "limit": history_limit}, 20),
                 bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": "1d", "limit": 400}, 300),
                 bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": "1h", "limit": 500}, 60),
                 bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": "5m", "limit": 301}, 20),
@@ -1909,36 +1910,58 @@ async def strategy_signal_catalog(
     if interval and market and not market_supports_interval(market, interval):
         raise HTTPException(400, "Intervalo inválido para o mercado selecionado.")
     normalized_symbol = symbol.upper() if symbol else None
-    start_time_ms = None
-    if session is None and market and normalized_symbol and interval:
-        interval_ms = (HYPERLIQUID_INTERVAL_MS if market == "perpetual" else {**HYPERLIQUID_INTERVAL_MS, "6h": 21_600_000}).get(interval)
-        if interval_ms:
-            retention_start = int(time.time() * 1000) - 90 * 86_400_000
-            start_time_ms = max(retention_start, int(time.time() * 1000) - 500 * interval_ms)
+    zone = ZoneInfo("America/Sao_Paulo")
+    current_session = datetime.now(zone).date().isoformat()
+    effective_session = session or current_session
+    session_start = datetime.combine(datetime.fromisoformat(effective_session).date(), datetime.min.time(), zone)
+    start_time_ms = int(session_start.timestamp() * 1000)
 
     async def read_history() -> list[dict[str, Any]]:
         return await asyncio.to_thread(
-            service.flow_store.strategy_signal_history, session, market, normalized_symbol, strategy, limit,
+            service.flow_store.strategy_signal_history, effective_session, market, normalized_symbol, strategy, limit,
             interval if market and normalized_symbol else None, start_time_ms,
         )
 
     signals = await read_history()
     backfilled = False
-    current_session = datetime.now(ZoneInfo("America/Sao_Paulo")).date().isoformat()
-    if not signals and market and normalized_symbol and interval and (session is None or session == current_session):
-        # Signals are normally persisted when the chart asks each engine for data.
-        # On a fresh worker, or after signal storage is reset, rebuilding once on
-        # selection makes this catalog reflect the same recent chart candles.
+    if market and normalized_symbol and interval and effective_session == current_session:
+        # Rebuild on every selection/refresh. The persistent catalog is only a
+        # cache: it may contain signals from an old chart window and cannot be
+        # the source of truth for the entire current session.
         strategies = (strategy,) if strategy else ("reversal", "breakout", "trend", "dv")
         if market == "tradfi":
             try:
-                await tradfi_indicators(normalized_symbol, interval)
+                await tradfi_indicators(
+                    normalized_symbol, interval, history_limit=1000,
+                    dv_volume_high=1.8, dv_volume_low=0.7, dv_spread_wide=1.5,
+                    dv_spread_narrow=0.7, dv_close_extreme=0.7, dv_average_periods=20,
+                )
                 backfilled = True
             except Exception as error:
                 log.warning("On-demand TradFi signal history refresh failed", extra={"symbol": normalized_symbol, "interval": interval, "error": str(error)})
         else:
-            handlers = {"reversal": reversal_signals, "breakout": breakout_signals, "trend": trend_signals, "dv": vwap_deviation_signals}
-            calls = [handlers[name](symbol=normalized_symbol, interval=interval, market=market) for name in strategies if name != "trend" or interval == "5m"]
+            calls = []
+            for name in strategies:
+                if name == "reversal":
+                    calls.append(reversal_signals(
+                        symbol=normalized_symbol, interval=interval, market=market, history_limit=1000,
+                        min_sigma=1.0, touch_tolerance=0.001, min_score=50, cooldown=10,
+                        buy_enabled=True, sell_enabled=True, garch_enabled=True, hv_enabled=True, volume_enabled=True,
+                    ))
+                elif name == "breakout":
+                    calls.append(breakout_signals(
+                        symbol=normalized_symbol, interval=interval, market=market, history_limit=1000,
+                        compression_percentile=10, volume_multiple=2.0, breakout_atr_multiple=0.15,
+                        range_lookback=20, volume_lookback=20, cooldown=10, buy_enabled=True, sell_enabled=True,
+                    ))
+                elif name == "trend" and interval == "5m":
+                    calls.append(trend_signals(symbol=normalized_symbol, interval=interval, market=market, history_limit=1000))
+                elif name == "dv":
+                    calls.append(vwap_deviation_signals(
+                        symbol=normalized_symbol, interval=interval, market=market, history_limit=3000,
+                        volume_high=1.8, volume_low=0.7, spread_wide=1.5, spread_narrow=0.7,
+                        close_extreme=0.7, average_periods=20,
+                    ))
             outcomes = await asyncio.gather(*calls, return_exceptions=True)
             backfilled = any(not isinstance(result, Exception) for result in outcomes)
             for result in outcomes:
@@ -1947,9 +1970,9 @@ async def strategy_signal_catalog(
         if backfilled:
             signals = await read_history()
     return {
-        "signals": signals, "session": session, "interval": interval,
-        "scope": "session" if session else "recent_chart_history",
-        "historyBars": 500 if start_time_ms is not None else None,
+        "signals": signals, "session": effective_session, "interval": interval,
+        "scope": "session",
+        "historyBars": None,
         "backfilled": backfilled, "storage": service.flow_store.storage,
         "receivedAt": int(time.time() * 1000),
     }
@@ -2290,6 +2313,7 @@ async def reversal_signals(
     symbol: str = Query("BTCUSDT"),
     interval: str = Query("5m"),
     market: str = Query("spot"),
+    history_limit: int = Query(240, ge=20, le=1000),
     min_sigma: float = Query(1.0, ge=1.0, le=5),
     touch_tolerance: float = Query(0.001, ge=0, le=0.02),
     min_score: int = Query(50, ge=0, le=100),
@@ -2305,7 +2329,7 @@ async def reversal_signals(
         raise HTTPException(400, "Unsupported candle interval")
     base, path = service.base_and_path(market, "klines")
     try:
-        candles_limit = 400 if interval == "1d" else 240
+        candles_limit = 400 if interval == "1d" else history_limit
         rows, daily_rows = await asyncio.gather(
             service.request(base, path, {"symbol": symbol, "interval": interval, "limit": candles_limit}),
             service.request(base, path, {"symbol": symbol, "interval": "1d", "limit": 400}),
@@ -2438,6 +2462,7 @@ async def reversal_evaluation(
 @app.get("/api/breakout-signals")
 async def breakout_signals(
     symbol: str = Query("BTCUSDT"), interval: str = Query("5m"), market: str = Query("spot"),
+    history_limit: int = Query(500, ge=20, le=1000),
     compression_percentile: float = Query(10, ge=1, le=50), volume_multiple: float = Query(2.0, ge=1, le=10),
     breakout_atr_multiple: float = Query(0.15, ge=0, le=2),
     range_lookback: int = Query(20, ge=5, le=100), volume_lookback: int = Query(20, ge=5, le=100),
@@ -2449,7 +2474,7 @@ async def breakout_signals(
         raise HTTPException(400, "Unsupported candle interval")
     base, path = service.base_and_path(market, "klines")
     try:
-        rows = await service.request(base, path, {"symbol": symbol, "interval": interval, "limit": 500})
+        rows = await service.request(base, path, {"symbol": symbol, "interval": interval, "limit": history_limit})
         candles = [
             {"time": int(row[0] // 1000), "open": float(row[1]), "high": float(row[2]), "low": float(row[3]), "close": float(row[4]), "volume": float(row[5])}
             for row in rows[:-1]
@@ -2468,6 +2493,7 @@ async def breakout_signals(
 @app.get("/api/trend-signals")
 async def trend_signals(
     symbol: str = Query("BTCUSDT"), interval: str = Query("5m"), market: str = Query("spot"),
+    history_limit: int = Query(500, ge=20, le=1000),
 ):
     """Independent trend-following signals for closed BingX perpetual candles."""
     symbol, market = validate_symbol(symbol), validate_market(market)
@@ -2477,7 +2503,7 @@ async def trend_signals(
         return build_trend_signals(symbol, interval, [])
     try:
         base, path = service.base_and_path(market, "klines")
-        rows = await service.request(base, path, {"symbol": symbol, "interval": "5m", "limit": 500})
+        rows = await service.request(base, path, {"symbol": symbol, "interval": "5m", "limit": history_limit})
         now_ms = int(time.time() * 1000)
         candles = [
             {"time": int(row[0] // 1000), "open": float(row[1]), "high": float(row[2]), "low": float(row[3]), "close": float(row[4]), "volume": float(row[5])}
@@ -2492,6 +2518,7 @@ async def trend_signals(
 @app.get("/api/vwap-deviation-signals")
 async def vwap_deviation_signals(
     symbol: str = Query("BTCUSDT"), interval: str = Query("5m"), market: str = Query("spot"),
+    history_limit: int = Query(1000, ge=20, le=3000),
     volume_high: float = Query(1.8, ge=1, le=10), volume_low: float = Query(0.7, ge=0, le=2),
     spread_wide: float = Query(1.5, ge=0.1, le=10), spread_narrow: float = Query(0.7, ge=0, le=2),
     close_extreme: float = Query(0.7, ge=0.5, le=1), average_periods: int = Query(20, ge=5, le=100),
@@ -2511,8 +2538,8 @@ async def vwap_deviation_signals(
     try:
         # Binance Spot limits kline pages. Page the current UTC session so 1m
         # charts still have a complete VWAP anchor late in the day.
-        for _ in range(3):
-            page = await service.request(base, path, {"symbol": symbol, "interval": interval, "startTime": cursor, "limit": 1000})
+        for _ in range(max(1, math.ceil(history_limit / 1000))):
+            page = await service.request(base, path, {"symbol": symbol, "interval": interval, "startTime": cursor, "limit": min(1000, history_limit)})
             if not page:
                 break
             rows.extend(page)

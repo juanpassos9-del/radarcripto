@@ -17,6 +17,7 @@ const marketNames: Record<string, string> = { perpetual: "Perpétuo", tradfi: "�
 const classNames: Record<string, string> = { crypto: "Cripto", indices: "Índices", forex: "Moedas", commodities: "Commodities", stocks: "Stocks", rates: "Juros", tradfi: "Outros TradFi" };
 const classOrder = ["crypto", "indices", "forex", "commodities", "stocks", "rates", "tradfi"];
 const priceFormat = new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 8 });
+const saoPauloSession = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 
 export default function SignalsPage() {
   const [session, setSession] = useState("");
@@ -35,6 +36,7 @@ export default function SignalsPage() {
   const [backtesting, setBacktesting] = useState(false);
   const [backtestError, setBacktestError] = useState("");
   const [maxBars, setMaxBars] = useState(100);
+  const effectiveSession = session || saoPauloSession();
 
   const selectedOption = assetOptions.find(item => `${item.market}:${item.symbol}` === selectedAsset);
   const filteredAssets = assetOptions.filter(item => (!market || item.market === market) && (!assetClass || item.category === assetClass));
@@ -42,10 +44,10 @@ export default function SignalsPage() {
   const load = useCallback(async () => {
     if (!selectedOption) { setData(null); setError(""); setBacktest(null); return; }
     setLoading(true);
+    setData(null);
     setBacktest(null);
     setBacktestError("");
-    const params = new URLSearchParams({ limit: "1000", market: selectedOption.market, symbol: selectedOption.symbol, interval });
-    if (session) params.set("session", session);
+    const params = new URLSearchParams({ limit: "1000", market: selectedOption.market, symbol: selectedOption.symbol, interval, session: effectiveSession });
     if (strategy) params.set("strategy", strategy);
     try {
       setData(await getJson<CatalogResponse>(`/api/strategy-signals?${params}`));
@@ -53,9 +55,8 @@ export default function SignalsPage() {
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Falha ao carregar o catálogo.");
     } finally { setLoading(false); }
-  }, [session, selectedOption, strategy, interval]);
+  }, [effectiveSession, selectedOption, strategy, interval]);
 
-  useEffect(() => { void load(); }, [load]);
   useEffect(() => {
     let active = true;
     const loadAssets = async () => {
@@ -91,8 +92,7 @@ export default function SignalsPage() {
   const runBacktest = async () => {
     if (!selectedOption || !visibleSignals.length) return;
     setBacktesting(true); setBacktestError(""); setBacktest(null);
-    const params = new URLSearchParams({ max_bars: String(maxBars), market: selectedOption.market, symbol: selectedOption.symbol, interval });
-    if (session) params.set("session", session);
+    const params = new URLSearchParams({ max_bars: String(maxBars), market: selectedOption.market, symbol: selectedOption.symbol, interval, session: effectiveSession });
     if (strategy) params.set("strategy", strategy);
     try { setBacktest(await getJson<BacktestResponse>(`/api/strategy-backtest?${params}`)); }
     catch (reason) { setBacktestError(reason instanceof Error ? reason.message : "Falha ao executar o backtest."); }
@@ -132,15 +132,15 @@ export default function SignalsPage() {
           <label>Estratégia<select value={strategy} onChange={event => setStrategy(event.target.value)}><option value="">Todas</option><option value="reversal">Reversão</option><option value="breakout">Rompimento</option><option value="dv">DV</option><option value="trend">TREND</option></select></label>
           <button className="tinybtn signals-clear" onClick={() => { setSession(""); setAssetClass(""); setMarket(""); setSelectedAsset(""); setStrategy(""); }}>Limpar filtros</button>
         </div>
-        {error ? <div className="signals-state signals-error">Não foi possível carregar os sinais: {error}</div> : !selectedOption ? <div className="signals-state"><strong>Selecione um ativo para analisar.</strong><span>O painel carrega os sinais do ativo e intervalo escolhidos. Sem uma data, consulta a janela dos últimos 500 candles.</span></div> : loading && !data ? <div className="signals-state">Carregando e sincronizando o histórico de {selectedOption.name}…</div> : visibleSignals.length ? <>
-          <div className="signals-summary"><span>{session ? <>Sessão: <strong>{data?.session}</strong> · Horário de São Paulo (UTC−3)</> : <>Histórico: <strong>últimos {data?.historyBars ?? 500} candles · {interval}</strong></>}</span><span>{data?.backfilled ? "Histórico reconstruído nesta consulta" : "Sinais sincronizados com os motores do gráfico"}</span></div>
+        {error ? <div className="signals-state signals-error">Não foi possível carregar os sinais: {error}</div> : !selectedOption ? <div className="signals-state"><strong>Selecione um ativo para analisar.</strong><span>O painel recalcula e mostra todos os sinais confirmados na sessão escolhida para o ativo e intervalo selecionados.</span></div> : loading && !data ? <div className="signals-state">Carregando e sincronizando o histórico da sessão de {selectedOption.name}…</div> : visibleSignals.length ? <>
+          <div className="signals-summary"><span>Sessão: <strong>{data?.session ?? effectiveSession}</strong> · Horário de São Paulo (UTC−3) · {interval}</span><span>{data?.backfilled ? "Histórico completo recalculado para o ativo selecionado" : "Sinais sincronizados com os motores do gráfico"}</span></div>
           <div className="signals-backtest-controls"><div><strong>Backtest · {selectedOption.name} · {interval}</strong><span>Todos os sinais deste ativo e intervalo na janela exibida · ATR(14) Wilder · sem taxas ou slippage</span></div><label>Máx. candles<input type="number" min={1} max={500} value={maxBars} onChange={event => setMaxBars(Math.max(1, Math.min(500, Number(event.target.value) || 1)))} /></label><button className="tinybtn" onClick={() => void runBacktest()} disabled={backtesting || !visibleSignals.length}>{backtesting ? "Calculando…" : "Executar backtest"}</button></div>
           {backtestError && <div className="signals-state signals-error">Backtest indisponível: {backtestError}</div>}
           {backtest && <div className="signals-backtest-summary"><span><strong>{backtest.summary.total}</strong> sinais</span><span><strong>{backtest.summary.closed}</strong> encerrados</span><span>Acerto <strong>{backtest.summary.winRate == null ? "—" : `${backtest.summary.winRate.toFixed(1)}%`}</strong></span><span>Resultado <strong className={(backtest.summary.netR ?? 0) >= 0 ? "positive" : "negative"}>{(backtest.summary.netR ?? 0) > 0 ? "+" : ""}{(backtest.summary.netR ?? 0).toFixed(2)}R</strong></span><small>Stop = 2 ATR; alvo = 3 ATR (1,5R). Se stop e alvo forem tocados no mesmo candle, conta o stop. Operações sem desfecho após {backtest.maxBars} candles saem no fechamento; operações com histórico incompleto ficam abertas.</small></div>}
           <div className="signals-groups">{groupedSignals.map(([group, signals]) => <section className="signals-class-group" key={group}><header><strong>{classNames[group]}</strong><span>{signals.length} sinais</span></header>{renderTable(signals)}</section>)}</div>
-        </> : <div className="signals-state"><strong>{data?.signals.length ? "Nenhum sinal corresponde aos filtros." : `Nenhum sinal encontrado nos últimos ${data?.historyBars ?? 500} candles de ${interval}.`}</strong><span>{data?.signals.length ? "Ajuste a estratégia ou escolha outra sessão." : data?.backfilled ? "Os motores foram recalculados para a janela consultada e não encontraram sinais qualificados." : "A janela foi sincronizada com os motores do gráfico. Tente outro intervalo ou selecione uma data específica."}</span></div>}
+        </> : <div className="signals-state"><strong>{data?.signals.length ? "Nenhum sinal corresponde aos filtros." : `Nenhum sinal encontrado na sessão ${data?.session ?? effectiveSession} · ${interval}.`}</strong><span>{data?.signals.length ? "Ajuste a estratégia ou escolha outra sessão." : data?.backfilled ? "Os motores recalcularam o histórico disponível da sessão selecionada e não encontraram sinais qualificados." : "Selecione outra data ou atualize o painel para reconstruir o histórico desta sessão."}</span></div>}
       </section>
-      <p className="signals-footnote">Sem data específica, o painel reconstrói e consulta a janela dos últimos 500 candles do ativo e intervalo selecionados. O backtest usa os sinais dessa mesma janela, não envia ordens e não consulta ativos em segundo plano.</p>
+      <p className="signals-footnote">Sem data específica, o painel reconstrói todos os sinais confirmados na sessão atual de São Paulo para o ativo e intervalo escolhidos. O backtest usa essa mesma sessão, não envia ordens e não consulta ativos em segundo plano.</p>
     </div>
   </main>;
 }
