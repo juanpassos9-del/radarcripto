@@ -69,4 +69,16 @@ export async function createMarketToken(email: string, use: "api" | "ws", lifeti
     .sign(marketSecretKey());
 }
 
+export async function verifyMarketApiToken(token: string) {
+  try {
+    const { payload } = await jwtVerify(token, marketSecretKey(), {
+      issuer: MARKET_TOKEN_ISSUER,
+      audience: MARKET_TOKEN_AUDIENCE,
+    });
+    return payload.token_use === "api" && typeof payload.email === "string";
+  } catch {
+    return false;
+  }
+}
+
 export { COOKIE_NAME, SESSION_SECONDS, MARKET_TOKEN_ISSUER, MARKET_TOKEN_AUDIENCE };
