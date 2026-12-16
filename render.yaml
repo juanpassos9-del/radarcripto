@@ -26,7 +26,10 @@ services:
           type: web
           envVarKey: RENDER_EXTERNAL_URL
       - key: NEXT_PUBLIC_MARKET_API_URL
-        value: https://nexus-terminal-api.onrender.com
+        fromService:
+          name: nexus-terminal-api
+          type: web
+          envVarKey: RENDER_EXTERNAL_URL
       - key: NEXT_PUBLIC_MARKET_MODE
         value: perpetual
       - key: NEXUS_PUBLIC_MODE
