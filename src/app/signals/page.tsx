@@ -118,7 +118,7 @@ export default function SignalsPage() {
   return <main className="shell signals-shell">
     <header className="topbar">
       <Link className="brand signals-brand" href="/" aria-label="Nexus Terminal"><span className="logo">N</span><span><strong>NEXUS</strong><small>MARKET FLOW TERMINAL</small></span></Link>
-      <nav className="nav"><Link href="/">Terminal</Link><Link href="/tradfi">Índices &amp; Forex</Link><Link href="/macro">Macro Quant</Link><Link className="active" href="/signals">Painel de sinais</Link></nav>
+      <nav className="nav"><Link href="/">Terminal</Link><Link href="/macro">Macro Quant</Link><Link className="active" href="/signals">Painel de sinais</Link></nav>
     </header>
     <div className="wrap signals-wrap">
       <div className="heading"><div><span className="eyebrow">NEXUS · ESTRATÉGIAS</span><h1>Painel de sinais</h1></div><div className="headmeta"><span className="badge">{visibleSignals.length} eventos</span><button className="tinybtn" onClick={() => void load()} disabled={loading || !selectedOption}>{loading ? "Atualizando…" : "Atualizar"}</button></div></div>

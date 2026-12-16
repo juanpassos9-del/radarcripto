@@ -17,7 +17,7 @@ const intervals = ["1m", "5m", "15m", "1h", "4h", "1d"];
 const nameOf = (symbol: string) => symbol.replace("USDT", "");
 type ChartPreset = "standard" | "dual" | "single" | "six";
 const chartPresetKey = "nexus-perpetual-chart-preset-v1";
-export default function Terminal() {
+export default function Terminal({ embedded = false }: { embedded?: boolean }) {
   const [symbol, setSymbol] = useState("BTCUSDT");
   const [miniSymbols, setMiniSymbols] = useState(["ETHUSDT", "AAVEUSDT", "SOLUSDT", "LINKUSDT", "DOGEUSDT"]);
   const [chartPreset, setChartPreset] = useState<ChartPreset>("standard");
@@ -450,7 +450,7 @@ export default function Terminal() {
     setRiskRewardLevels({ entry: null, stop: null });
   }, [symbol, interval]);
 
-  return <main className="shell">
+  return <main className={`shell ${embedded ? "unified-child" : ""}`}>
     <header className="topbar">
       <div className="brand"><div className="logo">N</div><div><strong>NEXUS</strong><small>MARKET FLOW TERMINAL</small></div></div>
       <nav className="nav"><button className="active" onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}>Terminal</button><a href="/tradfi">Índices & Forex</a><a href="/macro">Macro Quant</a><a href="/signals">Painel de sinais</a><button onClick={() => document.getElementById("alerts")?.scrollIntoView({ behavior: "smooth" })}>Alertas</button><button onClick={() => document.getElementById("data")?.scrollIntoView({ behavior: "smooth" })}>Dados</button></nav>
@@ -474,7 +474,7 @@ export default function Terminal() {
       <div className={`layout ${watchlistCollapsed ? "watchlist-collapsed" : ""}`}>
         <aside className={`panel watchlist ${watchlistCollapsed ? "collapsed" : ""}`}>
           <div className="panelhead watchlist-head">
-            <span className="paneltitle">Watchlist</span><span className="badge">25 PERP</span>
+            <span className="paneltitle">Watchlist · Cripto</span><span className="badge">{assets.length} PERP</span>
             <button className="watchlist-toggle" type="button" aria-label={watchlistCollapsed ? "Expandir watchlist" : "Minimizar watchlist"} aria-expanded={!watchlistCollapsed} aria-controls="perpetual-watchlist-content" title={watchlistCollapsed ? "Expandir watchlist" : "Minimizar watchlist"} onClick={() => setWatchlistCollapsed(value => !value)}><ChevronLeft size={15}/></button>
           </div>
           <div id="perpetual-watchlist-content" className="watchlist-content" hidden={watchlistCollapsed}>

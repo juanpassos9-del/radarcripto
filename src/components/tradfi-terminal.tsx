@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { ArrowLeft, ChevronLeft, ChevronRight, Search, Wifi } from "lucide-react";
 import MarketChart from "@/components/market-chart";
 import { fmtCompact, fmtPrice, fmtTime, getJson, getMarketWsBase, getMarketWsToken, type BreakoutSignalData, type Candle, type ChartOverlays, type ReversalSignalData, type TrendSignalData, type VolatilityZones, type VwapDeviationSignalData } from "@/lib/market";
@@ -162,10 +162,11 @@ function TradfiMiniChart({ symbol, interval, instruments, onSymbolChange, indica
   </section>;
 }
 
-export default function TradfiTerminal() {
+export default function TradfiTerminal({ embedded = false, initialCategory = "indices" }: { embedded?: boolean; initialCategory?: Instrument["category"] }) {
+  const initialCategoryRef = useRef(initialCategory);
   const [instruments, setInstruments] = useState<Instrument[]>([]);
   const [watchQuotes, setWatchQuotes] = useState<Record<string, WatchQuote>>({});
-  const [category, setCategory] = useState<Instrument["category"]>("indices");
+  const [category, setCategory] = useState<Instrument["category"]>(initialCategory);
   const [symbol, setSymbol] = useState("NCSISP5002USD-USDT");
   const [mainChartStyleOverride, setMainChartStyleOverride] = useState<"candles" | "line" | null>(null);
   const [secondarySymbols, setSecondarySymbols] = useState<string[]>([]);
@@ -218,7 +219,8 @@ export default function TradfiTerminal() {
       let saved: { symbol?: string; secondarySymbols?: string[]; chartLayout?: TradfiChartLayout } = {};
       try { saved = JSON.parse(localStorage.getItem(chartPreferenceKey) ?? "{}"); } catch { /* Ignore invalid saved chart preferences. */ }
       const available = new Set(data.instruments.map(item => item.symbol));
-      const primary = saved.symbol && available.has(saved.symbol) ? saved.symbol : available.has(defaultChartSymbols[0]) ? defaultChartSymbols[0] : data.instruments.find(item => item.category === "indices")?.symbol;
+      const savedPrimary = data.instruments.find(item => item.symbol === saved.symbol && item.category === initialCategoryRef.current)?.symbol;
+      const primary = savedPrimary ?? data.instruments.find(item => item.category === initialCategoryRef.current)?.symbol ?? (available.has(defaultChartSymbols[0]) ? defaultChartSymbols[0] : data.instruments.find(item => item.category === "indices")?.symbol);
       const savedSecondary = Array.isArray(saved.secondarySymbols) ? saved.secondarySymbols.filter((item): item is string => typeof item === "string" && available.has(item)) : [];
       const savedUnique = savedSecondary.filter(item => item !== primary);
       const secondary = [...savedUnique];
@@ -232,9 +234,19 @@ export default function TradfiTerminal() {
       setChartPrefsLoaded(true);
     }).catch(() => { if (active) setError("Não foi possível carregar o catálogo de instrumentos."); });
     return () => { active = false; };
-  // Initial contract selection is only a fallback until the live catalogue loads.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    setCategory(initialCategory);
+    const first = instruments.find(item => item.category === initialCategory);
+    let preferredSymbol: string | undefined;
+    try {
+      const saved = JSON.parse(localStorage.getItem(chartPreferenceKey) ?? "{}") as { symbol?: string };
+      preferredSymbol = instruments.find(item => item.symbol === saved.symbol && item.category === initialCategory)?.symbol;
+    } catch { /* Ignore invalid saved chart preferences. */ }
+    const nextSymbol = preferredSymbol ?? first?.symbol;
+    if (nextSymbol) setSymbol(nextSymbol);
+  }, [initialCategory, instruments]);
 
   useEffect(() => {
     if (!chartPrefsLoaded || !symbol) return;
@@ -371,7 +383,7 @@ export default function TradfiTerminal() {
   const indicatorParams = useMemo(() => ({ dvVolumeHigh, dvVolumeLow, dvSpreadWide, dvSpreadNarrow, dvCloseExtreme, dvAveragePeriods }), [dvVolumeHigh, dvVolumeLow, dvSpreadWide, dvSpreadNarrow, dvCloseExtreme, dvAveragePeriods]);
   const indicatorVisibility = useMemo(() => ({ garch: showGarch, hv: showHv, vwaps: showVwaps, vwapBands: showVwapBands, previousLevels: showPreviousLevels, volumeAnomalies: showVolumeAnomalies, profile: showSessionVolumeProfile, previousProfile: showPreviousSessionProfile, reversal: showReversal, breakout: showBreakout, trend: showTrend, vwapDeviation: showVwapDeviation }), [showGarch, showHv, showVwaps, showVwapBands, showPreviousLevels, showVolumeAnomalies, showSessionVolumeProfile, showPreviousSessionProfile, showReversal, showBreakout, showTrend, showVwapDeviation]);
 
-  return <main className="shell">
+  return <main className={`shell ${embedded ? "unified-child" : ""}`}>
     <header className="topbar">
       <Link href="/" className="tradfi-back" aria-label="Voltar ao Terminal Spot"><ArrowLeft size={15}/></Link>
       <div className="brand"><div className="logo">N</div><div><strong>NEXUS</strong><small>MARKET INTELLIGENCE</small></div></div>

@@ -153,3 +153,22 @@ button.watchrow{width:100%;text-align:left;color:inherit;background:none;border:
 .strategy-grid>.panel{min-width:0}
 @media(max-width:1180px){.strategy-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:760px){.strategy-grid{grid-template-columns:minmax(0,1fr)}.strategy-section-head{padding-inline:2px}}
+
+/* Terminal unificado: uma navegação e seletor global de classes de ativos. */
+.unified-terminal-wrap{max-width:1840px;margin:0 auto;padding:18px 24px 30px}
+.unified-terminal-heading{margin-bottom:12px}
+.unified-classbar{display:flex;align-items:center;gap:6px;padding:8px 10px;margin-bottom:12px;position:sticky;top:66px;z-index:4;background:#0d1219f2;backdrop-filter:blur(10px)}
+.unified-classbar-label{color:#758194;font:8px 'DM Mono',monospace;letter-spacing:.9px;margin:0 7px 0 3px}
+.unified-classbar button{height:29px;padding:0 12px;border:1px solid #293644;border-radius:4px;background:#0b1118;color:#91a0af;font-size:9px;letter-spacing:.35px}
+.unified-classbar button:hover{border-color:#42616b;color:#dce4ed}
+.unified-classbar button.active{border-color:#28776e;background:#28d6c512;color:var(--cyan)}
+.unified-child>.topbar{height:auto;min-height:22px;position:static;justify-content:flex-end;margin:2px 0 8px;padding:0 4px;border:0;background:transparent;backdrop-filter:none}
+.unified-child>.topbar .brand,.unified-child>.topbar .nav{display:none}
+.unified-child>.wrap>.heading{display:none}
+.unified-child.shell{min-height:0;background:none}
+.unified-child>.wrap{max-width:none;margin:0;padding:0}
+.unified-child .tradfi-wrap{max-width:none}
+.unified-child .tradfi-tabs{display:none}
+.unified-child .tradfi-footer{display:none}
+.unified-child .shared-chart-tools{top:118px}
+@media(max-width:720px){.unified-terminal-wrap{padding:13px 10px 20px}.unified-terminal-heading{align-items:flex-start}.unified-terminal-heading .headmeta{display:none}.unified-classbar{top:56px;overflow-x:auto;flex-wrap:nowrap;scrollbar-width:thin;margin-bottom:9px}.unified-classbar button{flex:0 0 auto;padding-inline:10px}.unified-classbar-label{flex:0 0 auto}.unified-child>.wrap{padding:0}.unified-child .tradfi-wrap{padding:0}.unified-child .shared-chart-tools{top:107px}}

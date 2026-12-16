@@ -1,5 +1,5 @@
-import TradfiTerminal from "@/components/tradfi-terminal";
+import { redirect } from "next/navigation";
 
 export default function TradfiPage() {
-  return <TradfiTerminal />;
+  redirect("/?class=indices");
 }

@@ -490,9 +490,9 @@ export default function MacroTerminal() {
   const markerLeft = `${Math.max(0, Math.min(100, ((snapshot?.regime.score ?? 0) + 100) / 2))}%`;
   return <main className="shell macro-shell">
     <header className="topbar">
-      <Link href="/tradfi" className="tradfi-back" aria-label="Voltar a Índices e Forex"><ArrowLeft size={15}/></Link>
+      <Link href="/" className="tradfi-back" aria-label="Voltar ao Terminal multimercado"><ArrowLeft size={15}/></Link>
       <div className="brand"><div className="logo">N</div><div><strong>NEXUS</strong><small>MACRO INTELLIGENCE</small></div></div>
-      <nav className="nav"><Link href="/">Cripto Spot</Link><Link href="/tradfi">Índices & Forex</Link><a className="active" aria-current="page" href="/macro">Macro Quant</a></nav>
+      <nav className="nav"><Link href="/">Terminal</Link><a className="active" aria-current="page" href="/macro">Macro Quant</a></nav>
       <div className="topright"><div className="live"><span className={`dot ${connected ? "" : "tradfi-offline"}`}/>{connected ? "MACRO · STREAM API AO VIVO" : "RECONECTANDO API"}</div></div>
     </header>
     <div className="wrap macro-wrap">
@@ -674,7 +674,7 @@ export default function MacroTerminal() {
         <button onClick={() => setShowMethod(value => !value)}><Activity size={13}/>{showMethod ? "OCULTAR MÉTODO E LIMITAÇÕES" : "MÉTODO, COBERTURA E LIMITAÇÕES"}<span>{snapshot?.storage.engine.toUpperCase()} · {snapshot?.storage.durable ? "RETENÇÃO DURÁVEL" : "ARMAZENAMENTO NÃO DURÁVEL"}</span></button>
         {showMethod && <div className="macro-method-content"><p>{snapshot?.method}</p><ul>{snapshot?.limitations.map(item => <li key={item}>{item}</li>)}</ul><p>Histórico: {snapshot?.storage.oldestSample ? `desde ${fmtTime(snapshot.storage.oldestSample)}` : "a coleta está começando"}. Fonte: {snapshot?.source}.</p></div>}
       </section>
-      <footer className="tradfi-footer"><Link href="/tradfi">← Índices, Forex & Commodities</Link><span>MACRO QUANT · MODELO OBSERVACIONAL · SEM ORDENS</span></footer>
+      <footer className="tradfi-footer"><Link href="/">← Terminal multimercado</Link><span>MACRO QUANT · MODELO OBSERVACIONAL · SEM ORDENS</span></footer>
     </div>
   </main>;
 }
