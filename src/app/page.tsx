@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Terminal from "@/components/terminal";
 import TradfiTerminal from "@/components/tradfi-terminal";
 import { ChartControlsProvider } from "@/components/chart-controls";
-import { ASSET_CATEGORY_LABELS, ASSET_CATEGORY_ORDER, CRYPTO_INSTRUMENTS, type AssetCategory, type UnifiedAsset, type UnifiedQuote } from "@/lib/assets";
+import { ASSET_CATEGORY_LABELS, ASSET_CATEGORY_ORDER, CRYPTO_INSTRUMENTS, TRADFI_FALLBACK_INSTRUMENTS, type AssetCategory, type UnifiedAsset, type UnifiedQuote } from "@/lib/assets";
 import { fmtPrice, getJson } from "@/lib/market";
 
 type WatchlistFilter = "all" | AssetCategory;
@@ -16,7 +16,7 @@ const classKey = "nexus-terminal-watchlist-filter-v2";
 export default function Home() {
   const [filterClass, setFilterClass] = useState<WatchlistFilter>("all");
   const [selectedSymbol, setSelectedSymbol] = useState("BTCUSDT");
-  const [tradfiInstruments, setTradfiInstruments] = useState<UnifiedAsset[]>([]);
+  const [tradfiInstruments, setTradfiInstruments] = useState<UnifiedAsset[]>(TRADFI_FALLBACK_INSTRUMENTS);
   const [quotes, setQuotes] = useState<Record<string, UnifiedQuote>>({});
   const [search, setSearch] = useState("");
   const [watchlistCollapsed, setWatchlistCollapsed] = useState(false);
@@ -51,7 +51,9 @@ export default function Home() {
     let active = true;
     getJson<{ instruments: Omit<UnifiedAsset, "market">[] }>("/api/tradfi/contracts").then(data => {
       if (!active) return;
-      const instruments = data.instruments.map(item => ({ ...item, market: "tradfi" as const }));
+      const liveInstruments = data.instruments.map(item => ({ ...item, market: "tradfi" as const }));
+      const liveSymbols = new Set(liveInstruments.map(item => item.symbol));
+      const instruments = [...TRADFI_FALLBACK_INSTRUMENTS.filter(item => !liveSymbols.has(item.symbol)), ...liveInstruments];
       setTradfiInstruments(instruments);
       const requested = new URLSearchParams(window.location.search).get("class") as AssetCategory | null;
       if (requested && requested !== "crypto") {

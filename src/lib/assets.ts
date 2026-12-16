@@ -29,3 +29,27 @@ export const CRYPTO_INSTRUMENTS: UnifiedAsset[] = CRYPTO_ASSETS.map(symbol => ({
   category: "crypto",
   market: "perpetual",
 }));
+
+// Keep the main TradFi contracts selectable while the live exchange catalogue
+// is waking up or temporarily unavailable. A successful catalogue refresh
+// replaces matching entries with the current exchange metadata.
+export const TRADFI_FALLBACK_INSTRUMENTS: UnifiedAsset[] = [
+  ["NCSISP5002USD-USDT", "S&P 500", "indices"],
+  ["NCSINASDAQ1002USD-USDT", "NASDAQ 100", "indices"],
+  ["NCSIRUSSELL20002USD-USDT", "Russell 2000", "indices"],
+  ["NCSIDOWJONES2USD-USDT", "Dow Jones", "indices"],
+  ["NCSIGER2USD-USDT", "GER40 · Alemanha", "indices"],
+  ["NCSINIKKEI2252USD-USDT", "Nikkei 225 · Japão", "indices"],
+  ["NCSIDXY2USD-USDT", "DXY · Índice do dólar", "indices"],
+  ["NCFXEUR2USD-USDT", "EUR/USD", "forex"],
+  ["NCFXGBP2USD-USDT", "GBP/USD", "forex"],
+  ["NCFXAUD2USD-USDT", "AUD/USD", "forex"],
+  ["NCFXNZD2USD-USDT", "NZD/USD", "forex"],
+  ["NCFXUSD2JPY-USDT", "USD/JPY", "forex"],
+  ["NCFXUSD2CHF-USDT", "USD/CHF", "forex"],
+  ["NCFXAUD2JPY-USDT", "AUD/JPY", "forex"],
+  ["NCCOGOLD2USD-USDT", "Ouro", "commodities"],
+  ["NCCO1OILWTI2USD-USDT", "Petróleo WTI", "commodities"],
+  ["NCCO1OILBRENT2USD-USDT", "Petróleo Brent", "commodities"],
+  ["NCCO724COPPER2USD-USDT", "Cobre", "commodities"],
+].map(([symbol, name, category]) => ({ symbol, name, category: category as AssetCategory, market: "tradfi" as const }));
