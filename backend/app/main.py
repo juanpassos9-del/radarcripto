@@ -1328,13 +1328,22 @@ async def markets(market: str = Query("spot")):
 async def bingx_tradfi_request(path: str, params: dict[str, Any], ttl: float) -> Any:
     key = f"bingx-tradfi:{path}:{json.dumps(params, sort_keys=True, separators=(',', ':'))}"
     async def load() -> Any:
-        async with service.request_slots:
-            response = await service.client.get(f"https://open-api.bingx.com{path}", params=params, timeout=10)
-        response.raise_for_status()
-        payload = response.json()
-        if str(payload.get("code", "0")) != "0":
-            raise HTTPException(502, f"BingX market data error: {payload.get('msg', payload.get('code'))}")
-        return payload.get("data")
+        for attempt in range(3):
+            async with service.request_slots:
+                response = await service.client.get(f"https://open-api.bingx.com{path}", params=params, timeout=10)
+            if response.status_code == 429 and attempt < 2:
+                try:
+                    retry_after = float(response.headers.get("Retry-After", "0"))
+                except ValueError:
+                    retry_after = 0
+                await asyncio.sleep(min(max(retry_after, 0.5 * (attempt + 1)), 3.0))
+                continue
+            response.raise_for_status()
+            payload = response.json()
+            if str(payload.get("code", "0")) != "0":
+                raise HTTPException(502, f"BingX market data error: {payload.get('msg', payload.get('code'))}")
+            return payload.get("data")
+        raise HTTPException(429, "BingX rate limit: tente novamente em instantes.")
     return await service.cache_value(key, ttl, load)
 
 async def bingx_tradfi_catalog() -> list[dict[str, Any]]:
@@ -1688,10 +1697,10 @@ async def tradfi_indicators(
             )
         else:
             rows, daily_rows, hourly_rows, vwap_source_rows, profile_rows = await asyncio.gather(
-                bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": interval, "limit": history_limit}, 20),
+                bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": interval, "limit": history_limit}, 45),
                 bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": "1d", "limit": 400}, 300),
                 bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": "1h", "limit": 500}, 60),
-                bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": "5m", "limit": 301}, 20),
+                bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": "5m", "limit": 301}, 45),
                 _optional_profile_rows(bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": "5m", "startTime": profile_start_ms, "endTime": profile_end_ms - 1, "limit": 500}, 300)),
             )
 

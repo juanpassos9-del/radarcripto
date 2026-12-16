@@ -143,9 +143,10 @@ export function TradfiMiniChart({ symbol, interval, instruments, onSymbolChange,
     });
     const refresh = () => getJson<TradfiIndicators>(`/api/tradfi/indicators?${params}`)
       .then(data => { if (active) setIndicators(data); })
-      .catch(() => { if (active) setIndicators(null); });
+      // Keep the last complete calculation visible during transient provider limits.
+      .catch(() => {});
     void refresh();
-    const timer = window.setInterval(refresh, 30_000);
+    const timer = window.setInterval(refresh, 60_000);
     return () => { active = false; window.clearInterval(timer); };
   }, [symbol, interval, indicatorParams]);
   const instrument = instruments.find(item => item.symbol === symbol);
