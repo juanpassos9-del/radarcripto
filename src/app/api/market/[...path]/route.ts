@@ -29,7 +29,7 @@ function marketCachePolicy(path: string, search: string): { ttlMs: number; stale
   const candleTtl: Record<string, number> = { "1m": 3_000, "5m": 10_000, "15m": 15_000, "30m": 20_000, "1h": 30_000, "4h": 60_000, "1d": 120_000 };
   if (path === "tradfi/contracts") return { ttlMs: 15 * 60_000, staleMs: 60 * 60_000 };
   if (path === "tradfi/candles" || path === "candles") return { ttlMs: candleTtl[interval] ?? 10_000, staleMs: 3 * 60_000 };
-  if (path === "tradfi/indicators") return { ttlMs: interval === "1d" ? 60_000 : interval === "1h" || interval === "4h" ? 30_000 : 20_000, staleMs: 3 * 60_000 };
+  if (path === "tradfi/indicators") return { ttlMs: interval === "1d" ? 60_000 : 30_000, staleMs: 10 * 60_000 };
   if (path === "tradfi/market") return { ttlMs: 4_000, staleMs: 30_000 };
   if (path === "tradfi/watchlist") return { ttlMs: 8_000, staleMs: 45_000 };
   if (path === "tradfi/macro") return { ttlMs: 15_000, staleMs: 60_000 };

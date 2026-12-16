@@ -55,13 +55,10 @@ export type VolatilityZones = {
   method?: string; lookahead?: string;
 };
 
-export async function getJson<T>(path: string): Promise<T> {
-  // In production, send market data from the user's browser directly to the
-  // API. This avoids routing every viewer through Render's shared web-service
-  // egress IP; the same-origin proxy remains the fallback.
+async function getMarketJson<T>(path: string, preferDirectMarketApi: boolean): Promise<T> {
   const apiPath = path.startsWith("/api/") ? path.slice("/api/".length) : path.replace(/^\/+/, "");
   const url = `/api/market/${apiPath}`;
-  const response = await authorizedFetch(url, {}, true);
+  const response = await authorizedFetch(url, {}, preferDirectMarketApi);
   if (!response.ok) {
     let detail = `${response.status} ${response.statusText}`.trim();
     try {
@@ -77,6 +74,18 @@ export async function getJson<T>(path: string): Promise<T> {
     throw failure;
   }
   return response.json() as Promise<T>;
+}
+
+export function getJson<T>(path: string): Promise<T> {
+  // General market reads go directly to the market API to avoid funneling
+  // every viewer through the web service's shared outbound IP.
+  return getMarketJson<T>(path, true);
+}
+
+export function getCachedJson<T>(path: string): Promise<T> {
+  // Use the same-origin proxy for expensive TradFi indicator bundles so its
+  // shared cache and stale-on-rate-limit fallback can serve all viewers.
+  return getMarketJson<T>(path, false);
 }
 
 export async function mutateJson<T>(path: string, method: "POST" | "PUT" | "DELETE", body: unknown): Promise<T> {

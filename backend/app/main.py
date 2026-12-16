@@ -1667,6 +1667,7 @@ async def tradfi_candles(symbol: str = Query(...), interval: str = Query("5m"), 
 async def tradfi_indicators(
     symbol: str = Query(...), interval: str = Query("5m"),
     history_limit: int = Query(300, ge=20, le=1000),
+    include_profiles: bool = Query(False),
     dv_volume_high: float = Query(1.8, ge=1, le=10),
     dv_volume_low: float = Query(0.7, ge=0, le=2),
     dv_spread_wide: float = Query(1.5, ge=0.1, le=10),
@@ -1690,13 +1691,17 @@ async def tradfi_indicators(
     try:
         if instrument.get("category") in {"stocks", "rates"}:
             coin = instrument["coin"]
-            rows, daily_rows, hourly_rows, vwap_source_rows, profile_rows = await asyncio.gather(
+            requests = [
                 service.request(HYPERLIQUID_INFO_API, "klines", {"coin": coin, "interval": interval, "limit": history_limit}),
                 service.request(HYPERLIQUID_INFO_API, "klines", {"coin": coin, "interval": "1d", "limit": 400}),
                 service.request(HYPERLIQUID_INFO_API, "klines", {"coin": coin, "interval": "1h", "limit": 500}),
                 service.request(HYPERLIQUID_INFO_API, "klines", {"coin": coin, "interval": "5m", "limit": 301}),
-                _optional_profile_rows(service.request(HYPERLIQUID_INFO_API, "klines", {"coin": coin, "interval": "5m", "startTime": profile_start_ms, "endTime": profile_end_ms - 1, "limit": 500})),
-            )
+            ]
+            if include_profiles:
+                requests.append(_optional_profile_rows(service.request(HYPERLIQUID_INFO_API, "klines", {"coin": coin, "interval": "5m", "startTime": profile_start_ms, "endTime": profile_end_ms - 1, "limit": 500})))
+            results = await asyncio.gather(*requests)
+            rows, daily_rows, hourly_rows, vwap_source_rows = results[:4]
+            profile_rows = results[4] if include_profiles else []
         else:
             requests = [
                 bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": interval, "limit": history_limit}, 45),
@@ -1705,13 +1710,16 @@ async def tradfi_indicators(
             ]
             if interval != "5m":
                 requests.append(bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": "5m", "limit": 301}, 45))
-            requests.append(_optional_profile_rows(bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": "5m", "startTime": profile_start_ms, "endTime": profile_end_ms - 1, "limit": 500}, 300)))
+            if include_profiles:
+                requests.append(_optional_profile_rows(bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": "5m", "startTime": profile_start_ms, "endTime": profile_end_ms - 1, "limit": 500}, 300)))
             results = await asyncio.gather(*requests)
             if interval == "5m":
-                rows, daily_rows, hourly_rows, profile_rows = results
+                rows, daily_rows, hourly_rows = results[:3]
                 vwap_source_rows = rows
             else:
-                rows, daily_rows, hourly_rows, vwap_source_rows, profile_rows = results
+                rows, daily_rows, hourly_rows = results[:3]
+                vwap_source_rows = results[3] if interval != "5m" else rows
+            profile_rows = results[-1] if include_profiles else []
 
         def normalize(row: Any) -> dict[str, Any]:
             if isinstance(row, (list, tuple)):

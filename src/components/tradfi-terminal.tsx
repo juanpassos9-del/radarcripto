@@ -6,7 +6,7 @@ import { ArrowLeft, ChevronLeft, ChevronRight, Search, Wifi } from "lucide-react
 import MarketChart from "@/components/market-chart";
 import PerpetualMiniChart from "@/components/perpetual-mini-chart";
 import { useChartControls, type ChartVisibility } from "@/components/chart-controls";
-import { fmtCompact, fmtPrice, fmtTime, getJson, getMarketWsBase, getMarketWsToken, type BreakoutSignalData, type Candle, type ChartOverlays, type MarketSnapshot, type ReversalSignalData, type TrendSignalData, type VolatilityZones, type VwapDeviationSignalData } from "@/lib/market";
+import { fmtCompact, fmtPrice, fmtTime, getCachedJson, getJson, getMarketWsBase, getMarketWsToken, type BreakoutSignalData, type Candle, type ChartOverlays, type MarketSnapshot, type ReversalSignalData, type TrendSignalData, type VolatilityZones, type VwapDeviationSignalData } from "@/lib/market";
 import { ASSET_CATEGORY_LABELS, ASSET_CATEGORY_ORDER, type AssetCategory, type UnifiedAsset, type UnifiedQuote } from "@/lib/assets";
 
 export type Instrument = { symbol: string; name: string; category: Exclude<AssetCategory, "crypto">; minimumNotional?: number; pricePrecision?: number; quoteVolume24h?: number };
@@ -144,6 +144,7 @@ export function TradfiMiniChart({ symbol, interval, instruments, onSymbolChange,
     let attempt = 0;
     const params = new URLSearchParams({
       symbol, interval,
+      include_profiles: String(indicatorVisibility.profile || indicatorVisibility.previousProfile),
       dv_volume_high: String(indicatorParams.dvVolumeHigh),
       dv_volume_low: String(indicatorParams.dvVolumeLow),
       dv_spread_wide: String(indicatorParams.dvSpreadWide),
@@ -151,12 +152,12 @@ export function TradfiMiniChart({ symbol, interval, instruments, onSymbolChange,
       dv_close_extreme: String(indicatorParams.dvCloseExtreme),
       dv_average_periods: String(indicatorParams.dvAveragePeriods),
     });
-    const refresh = () => getJson<TradfiIndicators>(`/api/tradfi/indicators?${params}`)
+    const refresh = () => getCachedJson<TradfiIndicators>(`/api/tradfi/indicators?${params}`)
       .then(data => { if (active) { attempt = 0; setIndicators(data); timer = window.setTimeout(refresh, 60_000); } })
       .catch(error => { if (active) timer = window.setTimeout(refresh, tradfiRetryDelay(error, attempt++)); });
     void refresh();
     return () => { active = false; window.clearTimeout(timer); };
-  }, [symbol, interval, indicatorParams]);
+  }, [symbol, interval, indicatorParams, indicatorVisibility.profile, indicatorVisibility.previousProfile]);
   const instrument = instruments.find(item => item.symbol === symbol);
   const seriesStyle = seriesStyleOverride ?? (instrument?.category === "rates" ? "line" : "candles");
   const candleTimes = useMemo(() => new Set(candles.map(candle => candle.time)), [candles]);
@@ -345,13 +346,13 @@ export default function TradfiTerminal({ embedded = false, initialCategory = "in
     let active = true;
     let timer = 0;
     let attempt = 0;
-    const params = new URLSearchParams({ symbol, interval, dv_volume_high: String(dvVolumeHigh), dv_volume_low: String(dvVolumeLow), dv_spread_wide: String(dvSpreadWide), dv_spread_narrow: String(dvSpreadNarrow), dv_close_extreme: String(dvCloseExtreme), dv_average_periods: String(dvAveragePeriods) });
-    const refresh = () => getJson<TradfiIndicators>(`/api/tradfi/indicators?${params}`)
+    const params = new URLSearchParams({ symbol, interval, include_profiles: String(showSessionVolumeProfile || showPreviousSessionProfile), dv_volume_high: String(dvVolumeHigh), dv_volume_low: String(dvVolumeLow), dv_spread_wide: String(dvSpreadWide), dv_spread_narrow: String(dvSpreadNarrow), dv_close_extreme: String(dvCloseExtreme), dv_average_periods: String(dvAveragePeriods) });
+    const refresh = () => getCachedJson<TradfiIndicators>(`/api/tradfi/indicators?${params}`)
       .then(data => { if (active) { attempt = 0; setIndicators(data); setIndicatorError(""); timer = window.setTimeout(refresh, 60_000); } })
       .catch(error => { if (active) { setIndicatorError("Sincronizando indicadores do ativo…"); timer = window.setTimeout(refresh, tradfiRetryDelay(error, attempt++)); } });
     void refresh();
     return () => { active = false; window.clearTimeout(timer); };
-  }, [symbol, interval, dvVolumeHigh, dvVolumeLow, dvSpreadWide, dvSpreadNarrow, dvCloseExtreme, dvAveragePeriods]);
+  }, [symbol, interval, dvVolumeHigh, dvVolumeLow, dvSpreadWide, dvSpreadNarrow, dvCloseExtreme, dvAveragePeriods, showSessionVolumeProfile, showPreviousSessionProfile]);
 
   useEffect(() => {
     let active = true;
