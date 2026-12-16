@@ -56,11 +56,12 @@ export type VolatilityZones = {
 };
 
 export async function getJson<T>(path: string): Promise<T> {
-  // Keep REST requests same-origin. The Next.js runtime proxy forwards them
-  // to the market API, avoiding browser CORS failures between Render services.
+  // In production, send market data from the user's browser directly to the
+  // API. This avoids routing every viewer through Render's shared web-service
+  // egress IP; the same-origin proxy remains the fallback.
   const apiPath = path.startsWith("/api/") ? path.slice("/api/".length) : path.replace(/^\/+/, "");
   const url = `/api/market/${apiPath}`;
-  const response = await authorizedFetch(url);
+  const response = await authorizedFetch(url, {}, true);
   if (!response.ok) {
     let detail = `${response.status} ${response.statusText}`.trim();
     try {
@@ -120,16 +121,43 @@ export function getSignalAlertProfileCode() {
   return value;
 }
 
-async function authorizedFetch(url: string, init: RequestInit = {}): Promise<Response> {
+async function authorizedFetch(url: string, init: RequestInit = {}, preferDirectMarketApi = false): Promise<Response> {
   let token = await getMarketToken("api");
   const headers = new Headers(init.headers);
   headers.set("Authorization", `Bearer ${token}`);
   if (url.includes("/api/market/signal-alerts")) headers.set("X-Nexus-Alert-Profile", getSignalAlertProfileCode());
-  let response = await fetch(url, { ...init, cache: "no-store", headers });
+
+  const configuredApiOrigin = process.env.NEXT_PUBLIC_MARKET_API_URL?.trim().replace(/\/+$/, "");
+  const directApiUrl = preferDirectMarketApi && typeof window !== "undefined"
+    && window.location.hostname === "nexus-terminal-web.onrender.com"
+    && configuredApiOrigin
+    && url.startsWith("/api/market/")
+    ? `${configuredApiOrigin}/api/${url.slice("/api/market/".length)}`
+    : null;
+  let targetUrl = directApiUrl ?? url;
+  const request = () => fetch(targetUrl, { ...init, cache: "no-store", headers });
+  let response: Response;
+  try {
+    response = await request();
+  } catch (error) {
+    if (!directApiUrl) throw error;
+    targetUrl = url;
+    response = await request();
+  }
   if (response.status === 401) {
     token = await getMarketToken("api", true);
     headers.set("Authorization", `Bearer ${token}`);
-    response = await fetch(url, { ...init, cache: "no-store", headers });
+    try {
+      response = await request();
+    } catch (error) {
+      if (!directApiUrl || targetUrl === url) throw error;
+      targetUrl = url;
+      response = await request();
+    }
+  }
+  if (directApiUrl && targetUrl === directApiUrl && [429, 502, 503, 504].includes(response.status)) {
+    const proxyResponse = await fetch(url, { ...init, cache: "no-store", headers });
+    if (proxyResponse.ok) return proxyResponse;
   }
   return response;
 }
