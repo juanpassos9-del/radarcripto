@@ -181,3 +181,34 @@ button.watchrow{width:100%;text-align:left;color:inherit;background:none;border:
 .unified-cross-chart{overflow:hidden;min-width:0;display:flex;flex-direction:column}.unified-cross-chart-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:32px;padding:4px 8px;border-bottom:1px solid #202833}.unified-cross-chart-head select{max-width:75%;min-width:0;background:#0b1118;border:1px solid #293644;border-radius:4px;color:#dce4ed;padding:4px 7px;font:9px 'DM Mono',monospace}.unified-cross-chart-quote{color:#dce4ed;font:600 9px 'DM Mono',monospace}.unified-cross-chart-body{flex:1;min-height:0}.unified-cross-chart .crossmarket-inner{height:100%;min-height:0;border:0;border-radius:0;background:transparent;box-shadow:none}.unified-cross-chart .crossmarket-inner>.perpetual-mini-head,.unified-cross-chart .crossmarket-inner>.tradfi-chart-tile-head{display:none}.unified-cross-chart .crossmarket-inner>.perpetual-mini-chartarea,.unified-cross-chart .tradfi-crossmarket-inner .tradfi-grid-chartarea{height:100%;min-height:0;padding:0}.unified-cross-chart .tradfi-crossmarket-inner{display:flex;flex-direction:column}.unified-cross-chart .tradfi-crossmarket-inner .tradfi-grid-chartarea>div{height:100%}
 .preset-six .unified-cross-chart,.tradfi-chart-grid.preset-six>.unified-cross-chart{height:280px;min-height:280px;display:flex;flex-direction:column}.preset-dual .unified-cross-chart,.tradfi-chart-grid.preset-dual>.unified-cross-chart{height:520px;min-height:520px;display:flex;flex-direction:column}.tradfi-chart-grid.preset-standard>.unified-cross-chart{height:clamp(230px,28vh,300px)}
 @media(max-width:720px){.unified-terminal-wrap{padding:13px 10px 20px}.unified-terminal-heading{align-items:flex-start}.unified-terminal-heading .headmeta{display:none}.unified-classbar{top:56px;overflow-x:auto;flex-wrap:nowrap;scrollbar-width:thin;margin-bottom:9px}.unified-classbar button{flex:0 0 auto;padding-inline:10px}.unified-classbar-label{flex:0 0 auto}.unified-child>.wrap{padding:0}.unified-child .tradfi-wrap{padding:0}.unified-child .shared-chart-tools{top:107px}.unified-terminal-workspace{grid-template-columns:minmax(0,1fr)}.unified-watchlist{position:static;max-height:32vh}.unified-terminal-workspace.watchlist-collapsed{grid-template-columns:minmax(0,1fr)}.unified-terminal-workspace.watchlist-collapsed .unified-watchlist{width:100%}.unified-terminal-workspace.watchlist-collapsed .unified-watchlist-head{justify-content:flex-end;padding:0 10px}.unified-cross-chart-head select{max-width:70%}.preset-six .unified-cross-chart,.tradfi-chart-grid.preset-six>.unified-cross-chart{height:320px;min-height:320px}.preset-dual .unified-cross-chart,.tradfi-chart-grid.preset-dual>.unified-cross-chart{height:420px;min-height:420px}}
+.layout-icon-four{grid-template:repeat(2,1fr)/repeat(2,1fr)}
+.tradfi-chart-grid.preset-four{grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch}
+.preset-four .tradfi-chart-tile,.tradfi-chart-grid.preset-four>.unified-cross-chart{height:380px;min-height:380px;display:flex;flex-direction:column}
+.preset-four .tradfi-grid-chartarea{height:auto;min-height:0;flex:1}
+@media(max-width:720px){.tradfi-chart-grid.preset-four{grid-template-columns:minmax(0,1fr)}.preset-four .tradfi-chart-tile,.tradfi-chart-grid.preset-four>.unified-cross-chart{height:320px;min-height:320px}}
+
+/* Trading-focused terminal: let charts read as a continuous workspace. */
+.unified-terminal-wrap{max-width:none;width:100%;padding:10px 14px 20px}
+.unified-terminal-heading{margin-bottom:6px}
+.unified-classbar{padding:2px 0;margin-bottom:7px;border:0;background:transparent;backdrop-filter:none}
+.unified-terminal-workspace{grid-template-columns:232px minmax(0,1fr);gap:9px}
+.unified-terminal-workspace.watchlist-collapsed{grid-template-columns:44px minmax(0,1fr)}
+.unified-terminal-content .tickerbar{gap:5px;margin-bottom:6px}
+.unified-terminal-content .ticker{padding:7px 10px;border-color:transparent!important;border-radius:4px;background:#0d141c}
+.unified-terminal-content .tickval{font-size:13px;margin:3px 0 1px}
+.unified-terminal-content .chart-flow-column{gap:6px}
+.unified-terminal-content .chart-preset-layout{gap:4px}
+.unified-terminal-content .mainchart,.unified-terminal-content .perpetual-mini-panel,.unified-terminal-content .unified-cross-chart,.unified-terminal-content .tradfi-chart-panel{border:0;border-radius:0;box-shadow:none;background:transparent}
+.unified-terminal-content .mainchart .assetbar,.unified-terminal-content .perpetual-mini-head,.unified-terminal-content .unified-cross-chart-head{border-bottom:1px solid #202833}
+.unified-terminal-content .chart-preset-toolbar{margin:0 0 4px;gap:4px}
+.unified-terminal-content .shared-chart-tools{top:74px;padding:5px 8px;border:0;border-block:1px solid #202833;border-radius:0;background:#0b1118f2}
+.unified-terminal-content .tradfi-chart-panel>.tradfi-assetbar{padding:8px 12px;border-bottom:1px solid #202833}
+.unified-terminal-content .tradfi-chart-panel>.charttools{padding:5px 8px;border-bottom:0}
+.unified-terminal-content .tradfi-indicator-tools{padding:5px 8px;border:0;border-bottom:1px solid #202833;background:transparent}
+.unified-terminal-content .tradfi-layout-toolbar{margin:4px 0}
+.unified-terminal-content .tradfi-chart-grid{gap:4px;padding:0}
+.unified-terminal-content .tradfi-chart-tile{border:0;border-radius:0;background:transparent}
+.unified-terminal-content .tradfi-chart-tile-head{border-bottom:1px solid #202833;padding-inline:6px}
+.unified-terminal-content .tradfi-grid-chartarea{padding-inline:0}
+.unified-terminal-content .chart-preset-layout:not(.preset-six) .mainchart .chartarea{height:min(68vh,760px);min-height:440px}
+@media(max-width:720px){.unified-terminal-wrap{padding:8px 8px 16px}.unified-terminal-workspace{grid-template-columns:minmax(0,1fr);gap:7px}.unified-terminal-workspace.watchlist-collapsed{grid-template-columns:minmax(0,1fr)}.unified-terminal-content .chart-preset-layout:not(.preset-six) .mainchart .chartarea{height:58vh;min-height:340px}.unified-terminal-content .tradfi-chart-grid{gap:8px}.unified-terminal-content .tradfi-chart-tile{border-bottom:1px solid #202833}.unified-terminal-content .tickerbar{grid-template-columns:repeat(5,minmax(90px,1fr));overflow-x:auto}.unified-terminal-content .ticker{min-width:90px}}
