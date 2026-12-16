@@ -78,6 +78,25 @@ export async function getJson<T>(path: string): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+export async function mutateJson<T>(path: string, method: "POST" | "PUT" | "DELETE", body: unknown): Promise<T> {
+  const apiPath = path.startsWith("/api/") ? path.slice("/api/".length) : path.replace(/^\/+/, "");
+  const response = await authorizedFetch(`/api/market/${apiPath}`, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    let detail = `${response.status} ${response.statusText}`.trim();
+    try {
+      const data = await response.json() as { detail?: unknown; error?: unknown };
+      const message = data.detail ?? data.error;
+      if (typeof message === "string" && message) detail = `${response.status}: ${message}`;
+    } catch { /* Retain the response status if the server omitted JSON. */ }
+    throw new Error(detail);
+  }
+  return response.json() as Promise<T>;
+}
+
 const apiTokens = new Map<string, { token: string; expiresAt: number }>();
 
 async function getMarketToken(use: "api" | "ws", forceRefresh = false): Promise<string> {
@@ -90,12 +109,27 @@ async function getMarketToken(use: "api" | "ws", forceRefresh = false): Promise<
   return data.token;
 }
 
-async function authorizedFetch(url: string): Promise<Response> {
+export function getSignalAlertProfileCode() {
+  if (typeof window === "undefined") return "";
+  const key = "nexus-signal-alert-profile-v1";
+  let value = window.localStorage.getItem(key);
+  if (!value) {
+    value = crypto.randomUUID();
+    window.localStorage.setItem(key, value);
+  }
+  return value;
+}
+
+async function authorizedFetch(url: string, init: RequestInit = {}): Promise<Response> {
   let token = await getMarketToken("api");
-  let response = await fetch(url, { cache: "no-store", headers: { Authorization: `Bearer ${token}` } });
+  const headers = new Headers(init.headers);
+  headers.set("Authorization", `Bearer ${token}`);
+  if (url.includes("/api/market/signal-alerts")) headers.set("X-Nexus-Alert-Profile", getSignalAlertProfileCode());
+  let response = await fetch(url, { ...init, cache: "no-store", headers });
   if (response.status === 401) {
     token = await getMarketToken("api", true);
-    response = await fetch(url, { cache: "no-store", headers: { Authorization: `Bearer ${token}` } });
+    headers.set("Authorization", `Bearer ${token}`);
+    response = await fetch(url, { ...init, cache: "no-store", headers });
   }
   return response;
 }

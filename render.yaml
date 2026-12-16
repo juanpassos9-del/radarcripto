@@ -3,6 +3,10 @@ envVarGroups:
     envVars:
       - key: NEXUS_MARKET_TOKEN_SECRET
         generateValue: true
+  - name: nexus-signal-push
+    envVars:
+      - key: NEXUS_PUSH_VAPID_SEED
+        generateValue: true
 
 services:
   - type: web
@@ -43,6 +47,7 @@ services:
     healthCheckPath: /health
     envVars:
       - fromGroup: nexus-market-auth
+      - fromGroup: nexus-signal-push
       - key: CORS_ORIGINS
         value: https://nexus-terminal-web.onrender.com
       - key: NEXUS_MARKET_MODE

@@ -108,6 +108,10 @@ class FlowStore:
                     )
                 """)
                 cursor.execute("CREATE INDEX IF NOT EXISTS idx_strategy_signals_session ON strategy_signals(session_key, signal_time_ms DESC)")
+                cursor.execute("CREATE TABLE IF NOT EXISTS signal_alert_preferences (owner TEXT PRIMARY KEY, assets JSONB NOT NULL, strategies JSONB NOT NULL, enabled BOOLEAN NOT NULL, updated_ms BIGINT NOT NULL)")
+                cursor.execute("CREATE TABLE IF NOT EXISTS signal_push_subscriptions (owner TEXT NOT NULL, endpoint TEXT NOT NULL, subscription JSONB NOT NULL, updated_ms BIGINT NOT NULL, PRIMARY KEY(owner, endpoint))")
+                cursor.execute("CREATE TABLE IF NOT EXISTS signal_alert_events (owner TEXT NOT NULL, signal_key TEXT NOT NULL, signal_time_ms BIGINT NOT NULL, payload JSONB NOT NULL, PRIMARY KEY(owner, signal_key))")
+                cursor.execute("CREATE INDEX IF NOT EXISTS idx_signal_alert_events_owner_time ON signal_alert_events(owner, signal_time_ms DESC)")
                 cursor.execute("""
                     CREATE OR REPLACE FUNCTION nexus_update_flow_minute_bar() RETURNS trigger AS $$
                     BEGIN
@@ -204,6 +208,10 @@ class FlowStore:
                 )
             """)
             connection.execute("CREATE INDEX IF NOT EXISTS idx_strategy_signals_session ON strategy_signals(session_key, signal_time_ms DESC)")
+            connection.execute("CREATE TABLE IF NOT EXISTS signal_alert_preferences (owner TEXT PRIMARY KEY, assets TEXT NOT NULL, strategies TEXT NOT NULL, enabled INTEGER NOT NULL, updated_ms INTEGER NOT NULL)")
+            connection.execute("CREATE TABLE IF NOT EXISTS signal_push_subscriptions (owner TEXT NOT NULL, endpoint TEXT NOT NULL, subscription TEXT NOT NULL, updated_ms INTEGER NOT NULL, PRIMARY KEY(owner, endpoint))")
+            connection.execute("CREATE TABLE IF NOT EXISTS signal_alert_events (owner TEXT NOT NULL, signal_key TEXT NOT NULL, signal_time_ms INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(owner, signal_key))")
+            connection.execute("CREATE INDEX IF NOT EXISTS idx_signal_alert_events_owner_time ON signal_alert_events(owner, signal_time_ms DESC)")
             connection.execute("DROP TRIGGER IF EXISTS trg_flow_trade_minute_bar")
             connection.execute("""
                 CREATE TRIGGER trg_flow_trade_minute_bar AFTER INSERT ON flow_trades BEGIN
@@ -325,6 +333,90 @@ class FlowStore:
             details = json.loads(payload) if isinstance(payload, str) else payload
             result.append({"market": market_value, "symbol": symbol_value, "interval": interval_value, "strategy": strategy_value, "time": int(time_ms), "session": session, "direction": direction, "price": float(price), "details": details})
         return result
+
+    def save_signal_alert_preferences(self, owner: str, assets: list[str], strategies: list[str], enabled: bool) -> None:
+        now_ms = int(time.time() * 1000)
+        assets_json, strategies_json = json.dumps(assets), json.dumps(strategies)
+        if self.storage == "postgres":
+            with self.db_lock, self.pg_connection.cursor() as cursor:
+                cursor.execute("INSERT INTO signal_alert_preferences(owner, assets, strategies, enabled, updated_ms) VALUES (%s, %s::jsonb, %s::jsonb, %s, %s) ON CONFLICT(owner) DO UPDATE SET assets=EXCLUDED.assets, strategies=EXCLUDED.strategies, enabled=EXCLUDED.enabled, updated_ms=EXCLUDED.updated_ms", (owner, assets_json, strategies_json, enabled, now_ms))
+            return
+        with sqlite3.connect(self.path, timeout=5) as connection:
+            connection.execute("INSERT INTO signal_alert_preferences(owner, assets, strategies, enabled, updated_ms) VALUES (?, ?, ?, ?, ?) ON CONFLICT(owner) DO UPDATE SET assets=excluded.assets, strategies=excluded.strategies, enabled=excluded.enabled, updated_ms=excluded.updated_ms", (owner, assets_json, strategies_json, int(enabled), now_ms))
+            connection.commit()
+
+    def signal_alert_preferences(self, owner: str | None = None) -> list[dict[str, Any]]:
+        if self.storage == "postgres":
+            with self.db_lock, self.pg_connection.cursor() as cursor:
+                if owner:
+                    cursor.execute("SELECT owner, assets, strategies, enabled, updated_ms FROM signal_alert_preferences WHERE owner=%s", (owner,))
+                else:
+                    cursor.execute("SELECT owner, assets, strategies, enabled, updated_ms FROM signal_alert_preferences WHERE enabled=TRUE")
+                rows = cursor.fetchall()
+        else:
+            if not self.path.exists():
+                return []
+            with sqlite3.connect(self.path, timeout=5) as connection:
+                if owner:
+                    rows = connection.execute("SELECT owner, assets, strategies, enabled, updated_ms FROM signal_alert_preferences WHERE owner=?", (owner,)).fetchall()
+                else:
+                    rows = connection.execute("SELECT owner, assets, strategies, enabled, updated_ms FROM signal_alert_preferences WHERE enabled=1").fetchall()
+        return [{"owner": row[0], "assets": json.loads(row[1]) if isinstance(row[1], str) else row[1], "strategies": json.loads(row[2]) if isinstance(row[2], str) else row[2], "enabled": bool(row[3]), "updatedAt": int(row[4])} for row in rows]
+
+    def save_signal_push_subscription(self, owner: str, subscription: dict[str, Any]) -> None:
+        endpoint = str(subscription["endpoint"])
+        payload, now_ms = json.dumps(subscription, separators=(",", ":")), int(time.time() * 1000)
+        if self.storage == "postgres":
+            with self.db_lock, self.pg_connection.cursor() as cursor:
+                cursor.execute("INSERT INTO signal_push_subscriptions(owner, endpoint, subscription, updated_ms) VALUES (%s, %s, %s::jsonb, %s) ON CONFLICT(owner, endpoint) DO UPDATE SET subscription=EXCLUDED.subscription, updated_ms=EXCLUDED.updated_ms", (owner, endpoint, payload, now_ms))
+            return
+        with sqlite3.connect(self.path, timeout=5) as connection:
+            connection.execute("INSERT INTO signal_push_subscriptions(owner, endpoint, subscription, updated_ms) VALUES (?, ?, ?, ?) ON CONFLICT(owner, endpoint) DO UPDATE SET subscription=excluded.subscription, updated_ms=excluded.updated_ms", (owner, endpoint, payload, now_ms))
+            connection.commit()
+
+    def signal_push_subscriptions(self, owner: str | None = None) -> list[dict[str, Any]]:
+        if self.storage == "postgres":
+            with self.db_lock, self.pg_connection.cursor() as cursor:
+                cursor.execute("SELECT owner, endpoint, subscription FROM signal_push_subscriptions WHERE owner=%s" if owner else "SELECT owner, endpoint, subscription FROM signal_push_subscriptions", (owner,) if owner else ())
+                rows = cursor.fetchall()
+        else:
+            if not self.path.exists():
+                return []
+            with sqlite3.connect(self.path, timeout=5) as connection:
+                rows = connection.execute("SELECT owner, endpoint, subscription FROM signal_push_subscriptions WHERE owner=?" if owner else "SELECT owner, endpoint, subscription FROM signal_push_subscriptions", (owner,) if owner else ()).fetchall()
+        return [{"owner": row[0], "endpoint": row[1], "subscription": json.loads(row[2]) if isinstance(row[2], str) else row[2]} for row in rows]
+
+    def delete_signal_push_subscription(self, owner: str, endpoint: str) -> None:
+        if self.storage == "postgres":
+            with self.db_lock, self.pg_connection.cursor() as cursor:
+                cursor.execute("DELETE FROM signal_push_subscriptions WHERE owner=%s AND endpoint=%s", (owner, endpoint))
+            return
+        with sqlite3.connect(self.path, timeout=5) as connection:
+            connection.execute("DELETE FROM signal_push_subscriptions WHERE owner=? AND endpoint=?", (owner, endpoint))
+            connection.commit()
+
+    def save_signal_alert_event(self, owner: str, signal_key: str, signal_time_ms: int, payload: dict[str, Any]) -> bool:
+        encoded = json.dumps(payload, separators=(",", ":"))
+        if self.storage == "postgres":
+            with self.db_lock, self.pg_connection.cursor() as cursor:
+                cursor.execute("INSERT INTO signal_alert_events(owner, signal_key, signal_time_ms, payload) VALUES (%s, %s, %s, %s::jsonb) ON CONFLICT DO NOTHING RETURNING signal_key", (owner, signal_key, signal_time_ms, encoded))
+                return cursor.fetchone() is not None
+        with sqlite3.connect(self.path, timeout=5) as connection:
+            cursor = connection.execute("INSERT OR IGNORE INTO signal_alert_events(owner, signal_key, signal_time_ms, payload) VALUES (?, ?, ?, ?)", (owner, signal_key, signal_time_ms, encoded))
+            connection.commit()
+            return cursor.rowcount > 0
+
+    def signal_alert_history(self, owner: str, limit: int = 50) -> list[dict[str, Any]]:
+        if self.storage == "postgres":
+            with self.db_lock, self.pg_connection.cursor() as cursor:
+                cursor.execute("SELECT payload FROM signal_alert_events WHERE owner=%s ORDER BY signal_time_ms DESC LIMIT %s", (owner, limit))
+                rows = cursor.fetchall()
+        else:
+            if not self.path.exists():
+                return []
+            with sqlite3.connect(self.path, timeout=5) as connection:
+                rows = connection.execute("SELECT payload FROM signal_alert_events WHERE owner=? ORDER BY signal_time_ms DESC LIMIT ?", (owner, limit)).fetchall()
+        return [json.loads(row[0]) if isinstance(row[0], str) else row[0] for row in rows]
 
     def tradfi_price_history(self, symbols: list[str], start_ms: int) -> dict[str, list[dict[str, Any]]]:
         if not symbols:

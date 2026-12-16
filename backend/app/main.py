@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import bisect
+import hashlib
 import gzip
 import json
 import logging
@@ -18,9 +20,12 @@ from zoneinfo import ZoneInfo
 import httpx
 import jwt
 import websockets
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from pywebpush import WebPushException, webpush
 
 from .schemas import Candle, MarketSnapshot
 from .flow_store import FlowStore
@@ -129,6 +134,14 @@ TRADFI_COMMODITY_SYMBOLS = {
     "NCCOXAG2USD-USDT": "Prata",
     "NCCOZINC2USD-USDT": "Zinco",
 }
+SIGNAL_ALERT_CORE_ASSETS = (
+    {"id": "perpetual|BTCUSDT", "market": "perpetual", "symbol": "BTCUSDT", "label": "Bitcoin · BTC", "category": "crypto"},
+    {"id": "perpetual|ETHUSDT", "market": "perpetual", "symbol": "ETHUSDT", "label": "Ethereum · ETH", "category": "crypto"},
+    {"id": "tradfi|NCCOGOLD2USD-USDT", "market": "tradfi", "symbol": "NCCOGOLD2USD-USDT", "label": "Ouro · Gold", "category": "commodities"},
+    {"id": "tradfi|NCSISP5002USD-USDT", "market": "tradfi", "symbol": "NCSISP5002USD-USDT", "label": "S&P 500", "category": "indices"},
+    {"id": "tradfi|NCSINASDAQ1002USD-USDT", "market": "tradfi", "symbol": "NCSINASDAQ1002USD-USDT", "label": "NASDAQ 100", "category": "indices"},
+)
+SIGNAL_ALERT_STRATEGIES = {"reversal", "breakout", "dv", "trend"}
 # HIP-3's xyz DEX mixes equities, ETFs, FX and commodities. Keep the Stocks tab
 # restricted to listed company/share instruments instead of exposing the full DEX.
 HYPERLIQUID_STOCK_TICKERS = set("""TSLA NVDA HOOD INTC PLTR COIN META AAPL MSFT ORCL GOOGL AMZN AMD MU SNDK MSTR CRCL NFLX COST LLY SKHX TSM RIVN BABA SMSN USAR CRWV GME SOFTBANK HYUNDAI KIOXIA HIMS DKNG LITE BX PURRDAT MRVL RKLB BIRD CBRS ZM EBAY ARM ASML MINIMAX BB QNT DELL IBM AVGO NOW NBIS WDC NOK BE ZHIPU QCOM STRC BOT AMAT GIGADEV SHAZ SKHY KSTR CXMT GEV UNITREE LYTE NCLD IREN NET CRWD RDDT AAOI MRNA BMNR OURA LRCX UMC CAMBRICON TWST GLW RELIANCE JIO TTWO ANT ICE CVX DRAM""".split())
@@ -190,6 +203,7 @@ class MarketService:
         self.tradfi_candle_subscribers: dict[tuple[str, str], set[WebSocket]] = {}
         self.tradfi_candle_tasks: dict[tuple[str, str], asyncio.Task[Any]] = {}
         self.flow_store: FlowStore | None = None
+        self.signal_alert_task: asyncio.Task[Any] | None = None
         self.active_market_sessions = 0
         self.market_sessions_lock = asyncio.Lock()
 
@@ -250,6 +264,9 @@ class MarketService:
         return snapshot
 
     async def close(self) -> None:
+        if self.signal_alert_task:
+            self.signal_alert_task.cancel()
+            await asyncio.gather(self.signal_alert_task, return_exceptions=True)
         candle_tasks = list(self.tradfi_candle_tasks.values())
         for task in candle_tasks:
             task.cancel()
@@ -1183,6 +1200,7 @@ async def lifespan(_: FastAPI):
         )
         service.flow_store.use_sqlite_fallback()
         await asyncio.to_thread(service.flow_store.initialize)
+    service.signal_alert_task = asyncio.create_task(signal_alert_monitor_loop())
     yield
     market_tasks = list(service.market_stream_tasks.values())
     for task in market_tasks:
@@ -1895,6 +1913,248 @@ async def _catalog_signal_result(market: str, symbol: str, interval: str, strate
             await asyncio.to_thread(service.flow_store.save_strategy_signals, rows)
         except Exception:
             log.exception("Unable to persist %s signals for %s (%s)", strategy, symbol, market)
+
+def _market_request_owner(request: Request) -> str:
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    claims = decode_market_token(token, "api") if scheme.lower() == "bearer" else None
+    if not claims:
+        raise HTTPException(401, "Sessão de API inválida.")
+    owner = str(claims.get("email", ""))
+    if owner.startswith("guest-"):
+        profile = request.headers.get("x-nexus-alert-profile", "")
+        if profile:
+            import uuid
+            try:
+                owner = f"guest-profile:{uuid.UUID(profile)}"
+            except ValueError as error:
+                raise HTTPException(400, "Código de perfil de alertas inválido.") from error
+    return owner
+
+def _signal_push_keys() -> tuple[str, str] | None:
+    seed = os.getenv("NEXUS_PUSH_VAPID_SEED", "").strip()
+    if not seed:
+        return None
+    order = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+    scalar = int.from_bytes(hashlib.sha256(seed.encode("utf-8")).digest(), "big") % (order - 1) + 1
+    private_bytes = scalar.to_bytes(32, "big")
+    private_b64 = base64.urlsafe_b64encode(private_bytes).decode("ascii").rstrip("=")
+    private_key = ec.derive_private_key(scalar, ec.SECP256R1())
+    public_bytes = private_key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    public_b64 = base64.urlsafe_b64encode(public_bytes).decode("ascii").rstrip("=")
+    return private_b64, public_b64
+
+async def _signal_alert_assets() -> list[dict[str, str]]:
+    assets = [dict(item) for item in SIGNAL_ALERT_CORE_ASSETS]
+    try:
+        forex = await bingx_tradfi_catalog()
+        eurusd = next((item for item in forex if item.get("category") == "forex" and ("EURUSD" in str(item.get("asset", "")).upper() or "EUR/USD" in str(item.get("name", "")).upper())), None)
+        if eurusd:
+            assets.append({"id": f"tradfi|{eurusd['symbol']}", "market": "tradfi", "symbol": str(eurusd["symbol"]), "label": "EUR/USD", "category": "forex"})
+    except (httpx.HTTPError, HTTPException, ValueError, KeyError) as error:
+        log.warning("Unable to resolve EUR/USD for signal alerts: %s", error)
+    return assets
+
+async def _refresh_strategy_results(market: str, symbol: str, interval: str, strategies: list[str], history_limit: int = 1000) -> dict[str, dict[str, Any]]:
+    selected = [name for name in dict.fromkeys(strategies) if name in SIGNAL_ALERT_STRATEGIES]
+    if not selected:
+        return {}
+    if market == "tradfi":
+        result = await tradfi_indicators(
+            symbol, interval, history_limit=history_limit,
+            dv_volume_high=1.8, dv_volume_low=0.7, dv_spread_wide=1.5,
+            dv_spread_narrow=0.7, dv_close_extreme=0.7, dv_average_periods=20,
+        )
+        return {name: result.get(key, {}) for name, key in (("reversal", "reversal"), ("breakout", "breakout"), ("trend", "trend"), ("dv", "vwapDeviation")) if name in selected}
+
+    calls: dict[str, Any] = {}
+    if "reversal" in selected:
+        calls["reversal"] = reversal_signals(
+            symbol=symbol, interval=interval, market=market, history_limit=history_limit,
+            min_sigma=1.0, touch_tolerance=0.001, min_score=50, cooldown=10,
+            buy_enabled=True, sell_enabled=True, garch_enabled=True, hv_enabled=True, volume_enabled=True,
+        )
+    if "breakout" in selected:
+        calls["breakout"] = breakout_signals(
+            symbol=symbol, interval=interval, market=market, history_limit=history_limit,
+            compression_percentile=10, volume_multiple=2.0, breakout_atr_multiple=0.15,
+            range_lookback=20, volume_lookback=20, cooldown=10, buy_enabled=True, sell_enabled=True,
+        )
+    if "trend" in selected and interval == "5m":
+        calls["trend"] = trend_signals(symbol=symbol, interval=interval, market=market, history_limit=history_limit)
+    if "dv" in selected:
+        calls["dv"] = vwap_deviation_signals(
+            symbol=symbol, interval=interval, market=market, history_limit=3000,
+            volume_high=1.8, volume_low=0.7, spread_wide=1.5, spread_narrow=0.7,
+            close_extreme=0.7, average_periods=20,
+        )
+    names = list(calls)
+    outcomes = await asyncio.gather(*calls.values(), return_exceptions=True)
+    results: dict[str, dict[str, Any]] = {}
+    for name, outcome in zip(names, outcomes):
+        if isinstance(outcome, Exception):
+            log.warning("Signal refresh failed for alert monitor", extra={"symbol": symbol, "market": market, "strategy": name, "error": str(outcome)})
+            continue
+        results[name] = outcome
+    return results
+
+async def _send_signal_push(owner: str, subscription: dict[str, Any], payload: dict[str, Any]) -> bool:
+    keys = _signal_push_keys()
+    if not keys:
+        return False
+    private_key, _ = keys
+    def send() -> None:
+        webpush(
+            subscription_info=subscription,
+            data=json.dumps(payload, ensure_ascii=False),
+            vapid_private_key=private_key,
+            vapid_claims={"sub": os.getenv("NEXUS_PUSH_VAPID_SUBJECT", "mailto:postmaster@nexus-terminal-web.onrender.com")},
+            ttl=86_400,
+        )
+    try:
+        await asyncio.to_thread(send)
+        return True
+    except WebPushException as error:
+        status = getattr(getattr(error, "response", None), "status_code", None)
+        log.warning("Web push delivery failed", extra={"status": status, "endpoint_host": str(subscription.get("endpoint", "")).split("/")[2] if subscription.get("endpoint") else ""})
+        if status in {404, 410} and service.flow_store:
+            await asyncio.to_thread(service.flow_store.delete_signal_push_subscription, owner, str(subscription.get("endpoint", "")))
+        return False
+    except Exception as error:
+        log.warning("Web push delivery failed: %s", type(error).__name__)
+        return False
+
+async def signal_alert_monitor_loop() -> None:
+    await asyncio.sleep(8)
+    while True:
+        try:
+            store = service.flow_store
+            if not store:
+                await asyncio.sleep(30)
+                continue
+            preferences = await asyncio.to_thread(store.signal_alert_preferences)
+            active = [item for item in preferences if item.get("enabled") and item.get("assets") and item.get("strategies")]
+            if not active:
+                await asyncio.sleep(30)
+                continue
+            options = {item["id"]: item for item in await _signal_alert_assets()}
+            owners_by_asset: dict[str, list[dict[str, Any]]] = {}
+            for preference in active:
+                for asset_id in preference["assets"]:
+                    if asset_id in options:
+                        owners_by_asset.setdefault(asset_id, []).append(preference)
+            now_ms = int(time.time() * 1000)
+            for asset_id, owners in owners_by_asset.items():
+                asset = options[asset_id]
+                strategies = sorted({strategy for owner in owners for strategy in owner["strategies"] if strategy in SIGNAL_ALERT_STRATEGIES})
+                try:
+                    results = await _refresh_strategy_results(asset["market"], asset["symbol"], "5m", strategies, 1000)
+                except Exception as error:
+                    log.warning("Signal alert asset refresh failed", extra={"asset": asset_id, "error": str(error)})
+                    continue
+                for strategy, result in results.items():
+                    for signal in result.get("signals", []):
+                        signal_time = int(signal.get("time", 0))
+                        signal_time_ms = signal_time * 1000
+                        if signal_time_ms <= now_ms - 10 * 60_000:
+                            continue
+                        for preference in owners:
+                            if strategy not in preference["strategies"]:
+                                continue
+                            signal_key = f"{asset['market']}|{asset['symbol']}|5m|{strategy}|{signal_time}"
+                            direction = str(signal.get("direction", ""))
+                            strategy_label = {"reversal": "Reversão", "breakout": "Rompimento", "dv": "DV", "trend": "TREND"}.get(strategy, strategy)
+                            payload = {
+                                "id": signal_key, "title": f"NEXUS · {strategy_label} {direction}",
+                                "body": f"{asset['label']} · {fmt_price_for_alert(signal.get('price'))} · sinal confirmado no gráfico de 5 min.",
+                                "url": f"/signals?market={asset['market']}&symbol={asset['symbol']}&strategy={strategy}",
+                                "market": asset["market"], "symbol": asset["symbol"], "interval": "5m",
+                                "strategy": strategy, "direction": direction,
+                                "price": signal.get("price"), "time": signal_time_ms,
+                            }
+                            inserted = await asyncio.to_thread(store.save_signal_alert_event, preference["owner"], signal_key, signal_time_ms, payload)
+                            if not inserted:
+                                continue
+                            subscriptions = await asyncio.to_thread(store.signal_push_subscriptions, preference["owner"])
+                            await asyncio.gather(*(_send_signal_push(preference["owner"], item["subscription"], payload) for item in subscriptions), return_exceptions=True)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Signal alert monitor loop failed")
+        await asyncio.sleep(30)
+
+def fmt_price_for_alert(value: Any) -> str:
+    try:
+        return f"{float(value):,.8g}"
+    except (TypeError, ValueError, OverflowError):
+        return "preço indisponível"
+
+@app.get("/api/signal-alerts/options")
+async def signal_alert_options():
+    return {"assets": await _signal_alert_assets(), "strategies": sorted(SIGNAL_ALERT_STRATEGIES)}
+
+@app.get("/api/signal-alerts")
+async def get_signal_alert_settings(request: Request):
+    owner = _market_request_owner(request)
+    store = service.flow_store
+    if not store:
+        raise HTTPException(503, "Armazenamento de alertas indisponível.")
+    saved = await asyncio.to_thread(store.signal_alert_preferences, owner)
+    subscriptions = await asyncio.to_thread(store.signal_push_subscriptions, owner)
+    history = await asyncio.to_thread(store.signal_alert_history, owner, 50)
+    vapid = _signal_push_keys()
+    assets = await _signal_alert_assets()
+    return {"preferences": saved[0] if saved else {"assets": [item["id"] for item in assets], "strategies": sorted(SIGNAL_ALERT_STRATEGIES), "enabled": False}, "pushAvailable": vapid is not None, "publicKey": vapid[1] if vapid else None, "subscriptions": len(subscriptions), "history": history, "receivedAt": int(time.time() * 1000)}
+
+@app.put("/api/signal-alerts/preferences")
+async def put_signal_alert_preferences(request: Request):
+    owner = _market_request_owner(request)
+    try:
+        body = await request.json()
+    except ValueError as error:
+        raise HTTPException(400, "Preferências inválidas.") from error
+    assets = body.get("assets", [])
+    strategies = body.get("strategies", [])
+    enabled = body.get("enabled", False)
+    if not isinstance(assets, list) or not isinstance(strategies, list) or not isinstance(enabled, bool):
+        raise HTTPException(400, "Preferências inválidas.")
+    available = {item["id"] for item in await _signal_alert_assets()}
+    assets = sorted({str(value) for value in assets if isinstance(value, str) and value in available})
+    strategies = sorted({str(value) for value in strategies if isinstance(value, str) and value in SIGNAL_ALERT_STRATEGIES})
+    if enabled and (not assets or not strategies):
+        raise HTTPException(400, "Escolha ao menos um ativo e uma estratégia.")
+    if not service.flow_store:
+        raise HTTPException(503, "Armazenamento de alertas indisponível.")
+    await asyncio.to_thread(service.flow_store.save_signal_alert_preferences, owner, assets, strategies, enabled)
+    return {"assets": assets, "strategies": strategies, "enabled": enabled, "updatedAt": int(time.time() * 1000)}
+
+@app.post("/api/signal-alerts/subscriptions")
+async def register_signal_push_subscription(request: Request):
+    owner = _market_request_owner(request)
+    try:
+        subscription = await request.json()
+        endpoint = str(subscription.get("endpoint", ""))
+        keys = subscription.get("keys", {})
+    except (ValueError, AttributeError) as error:
+        raise HTTPException(400, "Inscrição push inválida.") from error
+    if not _signal_push_keys():
+        raise HTTPException(503, "Push não configurado no servidor.")
+    if not endpoint.startswith("https://") or not isinstance(keys, dict) or not keys.get("p256dh") or not keys.get("auth"):
+        raise HTTPException(400, "Inscrição push inválida.")
+    if not service.flow_store:
+        raise HTTPException(503, "Armazenamento de alertas indisponível.")
+    await asyncio.to_thread(service.flow_store.save_signal_push_subscription, owner, subscription)
+    return {"registered": True}
+
+@app.delete("/api/signal-alerts/subscriptions")
+async def remove_signal_push_subscription(request: Request):
+    owner = _market_request_owner(request)
+    try:
+        endpoint = str((await request.json()).get("endpoint", ""))
+    except (ValueError, AttributeError) as error:
+        raise HTTPException(400, "Inscrição push inválida.") from error
+    if service.flow_store:
+        await asyncio.to_thread(service.flow_store.delete_signal_push_subscription, owner, endpoint)
+    return {"removed": True}
 
 @app.get("/api/strategy-signals")
 async def strategy_signal_catalog(

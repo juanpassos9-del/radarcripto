@@ -5,3 +5,4 @@ websockets==14.1
 pydantic-settings==2.7.1
 psycopg[binary]==3.3.6
 PyJWT==2.10.1
+pywebpush==2.5.0

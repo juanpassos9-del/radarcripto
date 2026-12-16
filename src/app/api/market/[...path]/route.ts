@@ -21,6 +21,12 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
 
   const { path } = await context.params;
   const targetPath = `/api/${path.map(encodeURIComponent).join("/")}${request.nextUrl.search}`;
+  const body = request.method === "GET" || request.method === "HEAD" ? undefined : await request.text();
+  const headers: Record<string, string> = { Authorization: request.headers.get("authorization") ?? "" };
+  const contentType = request.headers.get("content-type");
+  const alertProfile = request.headers.get("x-nexus-alert-profile");
+  if (contentType) headers["Content-Type"] = contentType;
+  if (alertProfile) headers["X-Nexus-Alert-Profile"] = alertProfile;
   for (const [index, origin] of origins.entries()) {
     const target = new URL(targetPath, origin);
     // Render Free services can sleep after 15 minutes of inactivity and take
@@ -30,7 +36,8 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
       try {
         const upstream = await fetch(target, {
           method: request.method,
-          headers: { Authorization: request.headers.get("authorization") ?? "" },
+          headers,
+          body,
           cache: "no-store",
           signal: AbortSignal.timeout(API_REQUEST_TIMEOUT_MS),
         });
@@ -70,3 +77,6 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
 }
 
 export const GET = proxy;
+export const POST = proxy;
+export const PUT = proxy;
+export const DELETE = proxy;
