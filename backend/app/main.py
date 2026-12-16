@@ -1326,7 +1326,9 @@ async def markets(market: str = Query("spot")):
     return {"markets": [item.model_dump() for item in results if isinstance(item, MarketSnapshot)], "unavailable": unavailable}
 
 async def bingx_tradfi_request(path: str, params: dict[str, Any], ttl: float) -> Any:
-    key = f"bingx-tradfi:{path}:{json.dumps(params, sort_keys=True, separators=(',', ':'))}"
+    # Share the canonical cache key with service.request so candle history
+    # fetched for the chart can also seed the indicator calculation.
+    key = f"{BINGX_PERP_API}{path}?{json.dumps(params, sort_keys=True, separators=(',', ':'))}"
     async def load() -> Any:
         for attempt in range(3):
             async with service.request_slots:
@@ -1654,7 +1656,7 @@ async def tradfi_candles(symbol: str = Query(...), interval: str = Query("5m"), 
             candles = [{"time": int(row[0] // 1000), "open": float(row[1]), "high": float(row[2]), "low": float(row[3]), "close": float(row[4]), "volume": float(row[5])} for row in rows or []]
             dex = "xyz" if stock else "para"
             return {"symbol": symbol, "interval": interval, "candles": candles, "source": f"Hyperliquid HIP-3 · DEX {dex}", "receivedAt": int(time.time() * 1000)}
-        rows = await bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": interval, "limit": limit}, 15)
+        rows = await bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": interval, "limit": limit}, 45)
         candles = [{"time": int(row["time"] // 1000), "open": float(row["open"]), "high": float(row["high"]), "low": float(row["low"]), "close": float(row["close"]), "volume": float(row.get("volume", 0))} for row in rows or []]
         return {"symbol": symbol, "interval": interval, "candles": candles, "source": "BingX USDT-M Perpetual", "receivedAt": int(time.time() * 1000)}
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as error:
@@ -1696,13 +1698,20 @@ async def tradfi_indicators(
                 _optional_profile_rows(service.request(HYPERLIQUID_INFO_API, "klines", {"coin": coin, "interval": "5m", "startTime": profile_start_ms, "endTime": profile_end_ms - 1, "limit": 500})),
             )
         else:
-            rows, daily_rows, hourly_rows, vwap_source_rows, profile_rows = await asyncio.gather(
+            requests = [
                 bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": interval, "limit": history_limit}, 45),
                 bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": "1d", "limit": 400}, 300),
                 bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": "1h", "limit": 500}, 60),
-                bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": "5m", "limit": 301}, 45),
-                _optional_profile_rows(bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": "5m", "startTime": profile_start_ms, "endTime": profile_end_ms - 1, "limit": 500}, 300)),
-            )
+            ]
+            if interval != "5m":
+                requests.append(bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": "5m", "limit": 301}, 45))
+            requests.append(_optional_profile_rows(bingx_tradfi_request("/openApi/swap/v2/quote/klines", {"symbol": symbol, "interval": "5m", "startTime": profile_start_ms, "endTime": profile_end_ms - 1, "limit": 500}, 300)))
+            results = await asyncio.gather(*requests)
+            if interval == "5m":
+                rows, daily_rows, hourly_rows, profile_rows = results
+                vwap_source_rows = rows
+            else:
+                rows, daily_rows, hourly_rows, vwap_source_rows, profile_rows = results
 
         def normalize(row: Any) -> dict[str, Any]:
             if isinstance(row, (list, tuple)):

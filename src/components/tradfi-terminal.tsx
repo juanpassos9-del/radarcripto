@@ -25,6 +25,10 @@ const watchlistPreferenceKey = "nexus-tradfi-watchlist-collapsed-v1";
 const chartLayouts: [TradfiChartLayout, string][] = [["standard", "1 grande + 2 menores"], ["dual", "2 gráficos iguais"], ["single", "1 gráfico"], ["six", "6 gráficos"]];
 const defaultChartSymbols = ["NCSISP5002USD-USDT", "NCSINASDAQ1002USD-USDT", "NCCOGOLD2USD-USDT", "NCCO1OILWTI2USD-USDT", "HL:PARA:10Y", "HL:PARA:30Y"];
 const isHyperliquidInstrument = (category?: AssetCategory) => category === "stocks" || category === "rates";
+function tradfiRetryDelay(error: unknown, attempt: number) {
+  const retryAfterMs = (error as { retryAfterMs?: number } | null)?.retryAfterMs;
+  return Math.min(Math.max(retryAfterMs ?? 0, 1_500 * 2 ** Math.min(attempt, 5)), 60_000);
+}
 function InstrumentSelect({ value, instruments, onChange, label }: { value: string; instruments: UnifiedAsset[]; onChange: (value: string) => void; label: string }) {
   return <select value={value} onChange={event => onChange(event.target.value)} aria-label={label}>
     {ASSET_CATEGORY_ORDER.map(group => {
@@ -61,7 +65,7 @@ function useTradfiCandleStream(symbol: string, interval: string, setCandles: Dis
     const startFallback = () => {
       if (!fallbackTimer) {
         void refreshHistory();
-        fallbackTimer = window.setInterval(refreshHistory, 10_000);
+        fallbackTimer = window.setInterval(refreshHistory, 30_000);
       }
     };
     const connect = async () => {
@@ -123,15 +127,21 @@ export function TradfiMiniChart({ symbol, interval, instruments, onSymbolChange,
   useEffect(() => { if (riskRewardResetKey > 0) setRiskRewardLevels({ entry: null, stop: null }); }, [riskRewardResetKey]);
   useEffect(() => {
     let active = true;
+    let timer = 0;
+    let attempt = 0;
     setLoading(true);
-    getJson<{ candles: Candle[] }>(`/api/tradfi/candles?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=180`)
-      .then(data => { if (active) { setCandles(data.candles); setLoading(false); } })
-      .catch(() => { if (active) { setCandles([]); setLoading(false); } });
-    return () => { active = false; };
+    setCandles([]);
+    const refresh = () => getJson<{ candles: Candle[] }>(`/api/tradfi/candles?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=300`)
+      .then(data => { if (active) { attempt = 0; setCandles(data.candles); setLoading(false); timer = window.setTimeout(refresh, 30_000); } })
+      .catch(error => { if (active) { setLoading(false); timer = window.setTimeout(refresh, tradfiRetryDelay(error, attempt++)); } });
+    void refresh();
+    return () => { active = false; window.clearTimeout(timer); };
   }, [symbol, interval]);
   useTradfiCandleStream(symbol, interval, setCandles);
   useEffect(() => {
     let active = true;
+    let timer = 0;
+    let attempt = 0;
     const params = new URLSearchParams({
       symbol, interval,
       dv_volume_high: String(indicatorParams.dvVolumeHigh),
@@ -142,12 +152,10 @@ export function TradfiMiniChart({ symbol, interval, instruments, onSymbolChange,
       dv_average_periods: String(indicatorParams.dvAveragePeriods),
     });
     const refresh = () => getJson<TradfiIndicators>(`/api/tradfi/indicators?${params}`)
-      .then(data => { if (active) setIndicators(data); })
-      // Keep the last complete calculation visible during transient provider limits.
-      .catch(() => {});
+      .then(data => { if (active) { attempt = 0; setIndicators(data); timer = window.setTimeout(refresh, 60_000); } })
+      .catch(error => { if (active) timer = window.setTimeout(refresh, tradfiRetryDelay(error, attempt++)); });
     void refresh();
-    const timer = window.setInterval(refresh, 60_000);
-    return () => { active = false; window.clearInterval(timer); };
+    return () => { active = false; window.clearTimeout(timer); };
   }, [symbol, interval, indicatorParams]);
   const instrument = instruments.find(item => item.symbol === symbol);
   const seriesStyle = seriesStyleOverride ?? (instrument?.category === "rates" ? "line" : "candles");
@@ -320,24 +328,29 @@ export default function TradfiTerminal({ embedded = false, initialCategory = "in
 
   useEffect(() => {
     let active = true;
+    let timer = 0;
+    let attempt = 0;
     setLoading(true);
     setError("");
-    getJson<{ candles: Candle[] }>(`/api/tradfi/candles?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=300`)
-      .then(data => { if (active) { setCandles(data.candles); setLoading(false); } })
-      .catch(() => { if (active) { setCandles([]); setLoading(false); setError("Candles indisponíveis neste momento. O contrato pode estar fora da sessão."); } });
-    return () => { active = false; };
+    setCandles([]);
+    const refresh = () => getJson<{ candles: Candle[] }>(`/api/tradfi/candles?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=300`)
+      .then(data => { if (active) { attempt = 0; setCandles(data.candles); setLoading(false); setError(""); timer = window.setTimeout(refresh, 30_000); } })
+      .catch(error => { if (active) { setLoading(false); setError("Sincronizando histórico do ativo…"); timer = window.setTimeout(refresh, tradfiRetryDelay(error, attempt++)); } });
+    void refresh();
+    return () => { active = false; window.clearTimeout(timer); };
   }, [symbol, interval]);
   useTradfiCandleStream(symbol, interval, setCandles);
 
   useEffect(() => {
     let active = true;
+    let timer = 0;
+    let attempt = 0;
     const params = new URLSearchParams({ symbol, interval, dv_volume_high: String(dvVolumeHigh), dv_volume_low: String(dvVolumeLow), dv_spread_wide: String(dvSpreadWide), dv_spread_narrow: String(dvSpreadNarrow), dv_close_extreme: String(dvCloseExtreme), dv_average_periods: String(dvAveragePeriods) });
     const refresh = () => getJson<TradfiIndicators>(`/api/tradfi/indicators?${params}`)
-      .then(data => { if (active) { setIndicators(data); setIndicatorError(""); } })
-      .catch(() => { if (active) { setIndicators(null); setIndicatorError("Indicadores indisponíveis ou com histórico insuficiente para este contrato/sessão."); } });
-    refresh();
-    const timer = window.setInterval(refresh, 30_000);
-    return () => { active = false; window.clearInterval(timer); };
+      .then(data => { if (active) { attempt = 0; setIndicators(data); setIndicatorError(""); timer = window.setTimeout(refresh, 60_000); } })
+      .catch(error => { if (active) { setIndicatorError("Sincronizando indicadores do ativo…"); timer = window.setTimeout(refresh, tradfiRetryDelay(error, attempt++)); } });
+    void refresh();
+    return () => { active = false; window.clearTimeout(timer); };
   }, [symbol, interval, dvVolumeHigh, dvVolumeLow, dvSpreadWide, dvSpreadNarrow, dvCloseExtreme, dvAveragePeriods]);
 
   useEffect(() => {
