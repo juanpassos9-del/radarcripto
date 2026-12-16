@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState, type ComponentProps, type Dispatc
 import { ArrowLeft, ChevronLeft, ChevronRight, Search, Wifi } from "lucide-react";
 import MarketChart from "@/components/market-chart";
 import PerpetualMiniChart from "@/components/perpetual-mini-chart";
+import { useChartControls, type ChartVisibility } from "@/components/chart-controls";
 import { fmtCompact, fmtPrice, fmtTime, getJson, getMarketWsBase, getMarketWsToken, type BreakoutSignalData, type Candle, type ChartOverlays, type MarketSnapshot, type ReversalSignalData, type TrendSignalData, type VolatilityZones, type VwapDeviationSignalData } from "@/lib/market";
 import { ASSET_CATEGORY_LABELS, ASSET_CATEGORY_ORDER, type AssetCategory, type UnifiedAsset, type UnifiedQuote } from "@/lib/assets";
 
@@ -110,14 +111,16 @@ function useTradfiCandleStream(symbol: string, interval: string, setCandles: Dis
 }
 
 export type IndicatorParams = { dvVolumeHigh: number; dvVolumeLow: number; dvSpreadWide: number; dvSpreadNarrow: number; dvCloseExtreme: number; dvAveragePeriods: number };
-export type IndicatorVisibility = { garch: boolean; hv: boolean; vwaps: boolean; vwapBands: boolean; previousLevels: boolean; volumeAnomalies: boolean; profile: boolean; previousProfile: boolean; reversal: boolean; breakout: boolean; trend: boolean; vwapDeviation: boolean };
+export type IndicatorVisibility = { garch: boolean; hv: boolean; vwaps: boolean; vwapBands: boolean; previousLevels: boolean; volumeAnomalies: boolean; profile: boolean; previousProfile: boolean; monochrome: boolean; reversal: boolean; breakout: boolean; trend: boolean; vwapDeviation: boolean };
 type MiniVisibility = ComponentProps<typeof PerpetualMiniChart>["visibility"];
 type MiniSignalParams = ComponentProps<typeof PerpetualMiniChart>["signalParams"];
 
-export function TradfiMiniChart({ symbol, interval, instruments, onSymbolChange, indicatorParams, indicatorVisibility, seriesStyleOverride, embedded = false }: { symbol: string; interval: string; instruments: UnifiedAsset[]; onSymbolChange: (symbol: string) => void; indicatorParams: IndicatorParams; indicatorVisibility: IndicatorVisibility; seriesStyleOverride: "candles" | "line" | null; embedded?: boolean }) {
+export function TradfiMiniChart({ symbol, interval, instruments, onSymbolChange, indicatorParams, indicatorVisibility, seriesStyleOverride, riskRewardMode = false, riskRewardResetKey = 0, onRiskRewardComplete, embedded = false }: { symbol: string; interval: string; instruments: UnifiedAsset[]; onSymbolChange: (symbol: string) => void; indicatorParams: IndicatorParams; indicatorVisibility: IndicatorVisibility; seriesStyleOverride: "candles" | "line" | null; riskRewardMode?: boolean; riskRewardResetKey?: number; onRiskRewardComplete?: () => void; embedded?: boolean }) {
   const [candles, setCandles] = useState<Candle[]>([]);
   const [indicators, setIndicators] = useState<TradfiIndicators | null>(null);
   const [loading, setLoading] = useState(true);
+  const [riskRewardLevels, setRiskRewardLevels] = useState<{ entry: number | null; stop: number | null }>({ entry: null, stop: null });
+  useEffect(() => { if (riskRewardResetKey > 0) setRiskRewardLevels({ entry: null, stop: null }); }, [riskRewardResetKey]);
   useEffect(() => {
     let active = true;
     setLoading(true);
@@ -153,13 +156,18 @@ export function TradfiMiniChart({ symbol, interval, instruments, onSymbolChange,
   const trendAvailable = interval === "5m" && (instrument?.category === "indices" || instrument?.category === "forex" || instrument?.category === "stocks");
   const trendSignals = indicatorVisibility.trend && trendAvailable ? (indicators?.trend.signals ?? []).filter(signal => candleTimes.has(signal.time)) : emptySignals;
   const vwapDeviationSignals = indicatorVisibility.vwapDeviation ? (indicators?.vwapDeviation.signals ?? []).filter(signal => candleTimes.has(signal.time)) : emptySignals;
+  const setRiskRewardPoint = (price: number) => {
+    if (riskRewardLevels.entry == null) setRiskRewardLevels({ entry: price, stop: null });
+    else if (riskRewardLevels.stop == null) { setRiskRewardLevels(current => ({ ...current, stop: price })); onRiskRewardComplete?.(); }
+  };
+  const setRiskRewardLevel = (level: "entry" | "stop", price: number) => setRiskRewardLevels(current => ({ ...current, [level]: price }));
   return <section className={`tradfi-chart-tile ${embedded ? "crossmarket-inner tradfi-crossmarket-inner" : ""}`}>
     <header className="tradfi-chart-tile-head">
       {embedded ? <span>{instrument?.name ?? symbol} · {interval.toUpperCase()}</span> : <InstrumentSelect value={symbol} instruments={instruments} onChange={onSymbolChange} label="Ativo do gráfico"/>}
       <span>{interval.toUpperCase()} · {isHyperliquidInstrument(instrument?.category) ? "HYPERLIQUID" : "BINGX"}</span>
     </header>
     <div className="tradfi-grid-chartarea">
-      {loading ? <div className="loading">Carregando candles…</div> : candles.length ? <MarketChart key={`${symbol}:${interval}:${seriesStyle}`} candles={candles} symbol={symbol} interval={interval} seriesStyle={seriesStyle} zones={indicators?.zones ?? null} showGarch={indicatorVisibility.garch} showHv={indicatorVisibility.hv} showVolumeAnomalies={indicatorVisibility.volumeAnomalies} overlays={indicators?.overlays ?? null} showVwaps={indicatorVisibility.vwaps} showVwapBands={indicatorVisibility.vwapBands} showPreviousLevels={indicatorVisibility.previousLevels} showSessionVolumeProfile={indicatorVisibility.profile} showPreviousSessionProfile={indicatorVisibility.previousProfile} signals={reversalSignals} breakoutSignals={breakoutSignals} trendSignals={trendSignals} vwapDeviationSignals={vwapDeviationSignals}/> : <div className="chartfallback">Candles indisponíveis para este ativo/período.</div>}
+      {loading ? <div className="loading">Carregando candles…</div> : candles.length ? <MarketChart key={`${symbol}:${interval}:${seriesStyle}`} candles={candles} symbol={symbol} interval={interval} seriesStyle={seriesStyle} zones={indicators?.zones ?? null} showGarch={indicatorVisibility.garch} showHv={indicatorVisibility.hv} showVolumeAnomalies={indicatorVisibility.volumeAnomalies} overlays={indicators?.overlays ?? null} showVwaps={indicatorVisibility.vwaps} showVwapBands={indicatorVisibility.vwapBands} showPreviousLevels={indicatorVisibility.previousLevels} showSessionVolumeProfile={indicatorVisibility.profile} showPreviousSessionProfile={indicatorVisibility.previousProfile} monochrome={indicatorVisibility.monochrome} signals={reversalSignals} breakoutSignals={breakoutSignals} trendSignals={trendSignals} vwapDeviationSignals={vwapDeviationSignals} riskRewardMode={riskRewardMode} riskRewardLevels={riskRewardLevels} onRiskRewardPoint={setRiskRewardPoint} onRiskRewardLevelChange={setRiskRewardLevel}/> : <div className="chartfallback">Candles indisponíveis para este ativo/período.</div>}
     </div>
   </section>;
 }
@@ -184,40 +192,41 @@ export function CrossMarketMiniChart({ symbol, onSymbolChange, assetCatalog, quo
     <div className="unified-cross-chart-body">
       {isCrypto
         ? <PerpetualMiniChart key={`perp:${symbol}`} symbol={symbol} onSymbolChange={onSymbolChange} snapshot={snapshot} visibility={visibility} signalParams={signalParams} seriesStyle={seriesStyle ?? "candles"} interval={interval} riskRewardMode={riskRewardMode} riskRewardResetKey={riskRewardResetKey} onRiskRewardComplete={onRiskRewardComplete} embedded/>
-        : <TradfiMiniChart key={`tradfi:${symbol}`} symbol={symbol} interval={interval} instruments={assetCatalog} onSymbolChange={onSymbolChange} indicatorParams={indicatorParams} indicatorVisibility={indicatorVisibility} seriesStyleOverride={seriesStyle} embedded/>}
+        : <TradfiMiniChart key={`tradfi:${symbol}`} symbol={symbol} interval={interval} instruments={assetCatalog} onSymbolChange={onSymbolChange} indicatorParams={indicatorParams} indicatorVisibility={indicatorVisibility} seriesStyleOverride={seriesStyle} riskRewardMode={riskRewardMode} riskRewardResetKey={riskRewardResetKey} onRiskRewardComplete={onRiskRewardComplete} embedded/>}
     </div>
   </section>;
 }
 
 export default function TradfiTerminal({ embedded = false, initialCategory = "indices", primarySymbol, assetCatalog = [], onPrimarySymbolChange, onQuoteUpdate, quotes = {} }: { embedded?: boolean; initialCategory?: Instrument["category"]; primarySymbol?: string; assetCatalog?: UnifiedAsset[]; onPrimarySymbolChange?: (symbol: string) => void; onQuoteUpdate?: (quotes: Record<string, UnifiedQuote>) => void; quotes?: Record<string, UnifiedQuote> }) {
+  const { interval, setInterval, seriesStyle: mainChartStyleOverride, setSeriesStyle, visibility, setVisibility, riskRewardMode, setRiskRewardMode, riskRewardResetKey, setRiskRewardResetKey } = useChartControls();
+  const toggleVisibility = (key: keyof ChartVisibility) => setVisibility(current => ({ ...current, [key]: !current[key] }));
+  const showGarch = visibility.garch;
+  const showHv = visibility.hv;
+  const showVwaps = visibility.anchoredVwaps;
+  const showVwapBands = visibility.vwapBands;
+  const showPreviousLevels = visibility.previousLevels;
+  const showSessionVolumeProfile = visibility.profile;
+  const showPreviousSessionProfile = visibility.previousProfile;
+  const showVolumeAnomalies = visibility.volume;
+  const showReversal = visibility.reversal;
+  const showBreakout = visibility.breakout;
+  const showTrend = visibility.trend;
+  const showVwapDeviation = visibility.dv;
+  const monochrome = visibility.monochrome;
   const initialCategoryRef = useRef(initialCategory);
   const [instruments, setInstruments] = useState<Instrument[]>([]);
   const [watchQuotes, setWatchQuotes] = useState<Record<string, WatchQuote>>({});
   const [category, setCategory] = useState<Instrument["category"]>(initialCategory);
   const [symbol, setSymbol] = useState("NCSISP5002USD-USDT");
-  const [mainChartStyleOverride, setMainChartStyleOverride] = useState<"candles" | "line" | null>(null);
   const [secondarySymbols, setSecondarySymbols] = useState<string[]>([]);
   const [chartLayout, setChartLayout] = useState<TradfiChartLayout>("six");
   const [chartPrefsLoaded, setChartPrefsLoaded] = useState(false);
   const [watchlistCollapsed, setWatchlistCollapsed] = useState(false);
   const [watchlistPrefsLoaded, setWatchlistPrefsLoaded] = useState(false);
-  const [interval, setInterval] = useState("5m");
   const [search, setSearch] = useState("");
   const [candles, setCandles] = useState<Candle[]>([]);
   const [indicators, setIndicators] = useState<TradfiIndicators | null>(null);
   const [indicatorError, setIndicatorError] = useState("");
-  const [showGarch, setShowGarch] = useState(true);
-  const [showHv, setShowHv] = useState(true);
-  const [showVwaps, setShowVwaps] = useState(true);
-  const [showVwapBands, setShowVwapBands] = useState(false);
-  const [showPreviousLevels, setShowPreviousLevels] = useState(true);
-  const [showSessionVolumeProfile, setShowSessionVolumeProfile] = useState(false);
-  const [showPreviousSessionProfile, setShowPreviousSessionProfile] = useState(false);
-  const [showVolumeAnomalies, setShowVolumeAnomalies] = useState(true);
-  const [showReversal, setShowReversal] = useState(true);
-  const [showBreakout, setShowBreakout] = useState(true);
-  const [showTrend, setShowTrend] = useState(true);
-  const [showVwapDeviation, setShowVwapDeviation] = useState(true);
   const [dvVolumeHigh, setDvVolumeHigh] = useState(1.8);
   const [dvVolumeLow, setDvVolumeLow] = useState(0.7);
   const [dvSpreadWide, setDvSpreadWide] = useState(1.5);
@@ -225,6 +234,7 @@ export default function TradfiTerminal({ embedded = false, initialCategory = "in
   const [dvCloseExtreme, setDvCloseExtreme] = useState(0.7);
   const [dvAveragePeriods, setDvAveragePeriods] = useState(20);
   const [snapshot, setSnapshot] = useState<TradfiMarket | null>(null);
+  const [riskRewardLevels, setRiskRewardLevels] = useState<{ entry: number | null; stop: number | null }>({ entry: null, stop: null });
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
 
@@ -421,7 +431,23 @@ export default function TradfiTerminal({ embedded = false, initialCategory = "in
   }, [candles, indicators, interval, selected?.category, showTrend]);
   const trendAvailable = interval === "5m" && (selected?.category === "indices" || selected?.category === "forex" || selected?.category === "stocks");
   const indicatorParams = useMemo(() => ({ dvVolumeHigh, dvVolumeLow, dvSpreadWide, dvSpreadNarrow, dvCloseExtreme, dvAveragePeriods }), [dvVolumeHigh, dvVolumeLow, dvSpreadWide, dvSpreadNarrow, dvCloseExtreme, dvAveragePeriods]);
-  const indicatorVisibility = useMemo(() => ({ garch: showGarch, hv: showHv, vwaps: showVwaps, vwapBands: showVwapBands, previousLevels: showPreviousLevels, volumeAnomalies: showVolumeAnomalies, profile: showSessionVolumeProfile, previousProfile: showPreviousSessionProfile, reversal: showReversal, breakout: showBreakout, trend: showTrend, vwapDeviation: showVwapDeviation }), [showGarch, showHv, showVwaps, showVwapBands, showPreviousLevels, showVolumeAnomalies, showSessionVolumeProfile, showPreviousSessionProfile, showReversal, showBreakout, showTrend, showVwapDeviation]);
+  const indicatorVisibility = useMemo(() => ({ garch: showGarch, hv: showHv, vwaps: showVwaps, vwapBands: showVwapBands, previousLevels: showPreviousLevels, volumeAnomalies: showVolumeAnomalies, profile: showSessionVolumeProfile, previousProfile: showPreviousSessionProfile, monochrome, reversal: showReversal, breakout: showBreakout, trend: showTrend, vwapDeviation: showVwapDeviation }), [showGarch, showHv, showVwaps, showVwapBands, showPreviousLevels, showVolumeAnomalies, showSessionVolumeProfile, showPreviousSessionProfile, monochrome, showReversal, showBreakout, showTrend, showVwapDeviation]);
+  const placeRiskRewardPoint = (price: number) => {
+    if (riskRewardLevels.entry == null) setRiskRewardLevels({ entry: price, stop: null });
+    else if (riskRewardLevels.stop == null) { setRiskRewardLevels(current => ({ ...current, stop: price })); setRiskRewardMode(false); }
+  };
+  const changeRiskRewardLevel = (level: "entry" | "stop", price: number) => setRiskRewardLevels(current => ({ ...current, [level]: price }));
+  const toggleRiskReward = () => {
+    const next = !riskRewardMode;
+    setRiskRewardLevels({ entry: null, stop: null });
+    setRiskRewardResetKey(value => value + 1);
+    setRiskRewardMode(next);
+  };
+  const clearRiskReward = () => {
+    setRiskRewardLevels({ entry: null, stop: null });
+    setRiskRewardResetKey(value => value + 1);
+    setRiskRewardMode(false);
+  };
 
   return <main className={`shell ${embedded ? "unified-child" : ""}`}>
     <header className="topbar">
@@ -443,18 +469,21 @@ export default function TradfiTerminal({ embedded = false, initialCategory = "in
         <section className="tradfi-main">
           <div className="panel tradfi-chart-panel">
             <div className="tradfi-assetbar"><div><div className="eyebrow">{isHyperliquidInstrument(selected?.category) ? `HYPERLIQUID HIP-3 · DEX ${selected?.category === "rates" ? "PARAGON" : "XYZ"}` : "BINGX · USDT-M PERPETUAL"}</div><h2>{selected?.name ?? symbol}</h2><small>{symbol} · {selected?.category === "forex" ? "PAR CAMBIAL" : selected?.category === "commodities" ? "COMMODITY" : selected?.category === "stocks" ? "AÇÃO PERPÉTUA" : selected?.category === "rates" ? "TREASURY · YIELD" : "ÍNDICE"}</small></div><div className="tradfi-last"><strong>{snapshot ? fmtPrice(snapshot.ticker.price, selected?.pricePrecision ?? 2) : "—"}</strong><span className={(snapshot?.ticker.change24h ?? 0) >= 0 ? "pos" : "neg"}>{snapshot ? `${snapshot.ticker.change24h >= 0 ? "+" : ""}${snapshot.ticker.change24h.toFixed(2)}%` : "—"}</span></div></div>
-            <div className="charttools"><span className="subtle">PERÍODO</span>{intervals.map(value => <button key={value} className={interval === value ? "active" : ""} onClick={() => setInterval(value)}>{value.toUpperCase()}</button>)}<button className={`volume-toggle ${mainChartStyle === "candles" ? "active" : ""}`} aria-pressed={mainChartStyle === "candles"} onClick={() => setMainChartStyleOverride("candles")}>CANDLE</button><button className={`volume-toggle ${mainChartStyle === "line" ? "active" : ""}`} aria-pressed={mainChartStyle === "line"} onClick={() => setMainChartStyleOverride("line")}>LINHA</button><span className="tradfi-chart-source">{isHyperliquidInstrument(selected?.category) ? "HYPERLIQUID" : "BINGX"} · {fmtTime(snapshot?.receivedAt)}</span></div>
+            <div className="charttools"><span className="subtle">PERÍODO</span>{intervals.map(value => <button key={value} className={interval === value ? "active" : ""} onClick={() => setInterval(value)}>{value.toUpperCase()}</button>)}<button className={`volume-toggle ${mainChartStyle === "candles" ? "active" : ""}`} aria-pressed={mainChartStyle === "candles"} onClick={() => setSeriesStyle("candles")}>CANDLE</button><button className={`volume-toggle ${mainChartStyle === "line" ? "active" : ""}`} aria-pressed={mainChartStyle === "line"} onClick={() => setSeriesStyle("line")}>LINHA</button><span className="tradfi-chart-source">{isHyperliquidInstrument(selected?.category) ? "HYPERLIQUID" : "BINGX"} · {fmtTime(snapshot?.receivedAt)}</span></div>
             <div className="charttools tradfi-indicator-tools" aria-label="Indicadores do gráfico">
-              <button className={`volume-toggle ${showGarch ? "active" : ""}`} onClick={() => setShowGarch(value => !value)}>GARCH</button>
-              <button className={`volume-toggle ${showHv ? "active" : ""}`} onClick={() => setShowHv(value => !value)}>HV252</button>
-              <button className={`volume-toggle ${showVwaps ? "active" : ""}`} onClick={() => setShowVwaps(value => !value)}>VWAP D/S/M</button><button className={`volume-toggle ${showVwapBands ? "active" : ""}`} aria-pressed={showVwapBands} title="Bandas de desvio padrão da VWAP diária da sessão" onClick={() => setShowVwapBands(value => !value)}>VWAP BANDS</button>
-              <button className={`volume-toggle ${showPreviousLevels ? "active" : ""}`} onClick={() => setShowPreviousLevels(value => !value)}>H/L anteriores</button>
-               <button className={`volume-toggle ${showSessionVolumeProfile ? "active" : ""}`} aria-pressed={showSessionVolumeProfile} title="Volume Profile da sessão local · Value Area, VAL, VAH e HVNs" onClick={() => setShowSessionVolumeProfile(value => !value)}>VP</button><button className={`volume-toggle ${showPreviousSessionProfile ? "active" : ""}`} aria-pressed={showPreviousSessionProfile} title="Projeta VAL, POC e VAH do perfil da sessão anterior" onClick={() => setShowPreviousSessionProfile(value => !value)}>VP ZONES</button>
-              <button className={`volume-toggle ${showVolumeAnomalies ? "active" : ""}`} onClick={() => setShowVolumeAnomalies(value => !value)}>Vol. alto</button>
-              <button className={`volume-toggle ${showReversal ? "active" : ""}`} onClick={() => setShowReversal(value => !value)}>Reversão</button>
-              <button className={`volume-toggle ${showBreakout ? "active" : ""}`} onClick={() => setShowBreakout(value => !value)}>Rompimento</button>
-              <button className={`volume-toggle ${showVwapDeviation ? "active" : ""}`} onClick={() => setShowVwapDeviation(value => !value)}>DV</button>
-              <button className={`volume-toggle ${showTrend && trendAvailable ? "active" : ""}`} onClick={() => setShowTrend(value => !value)} disabled={!trendAvailable} title={trendAvailable ? "Sinais TREND calculados em candles fechados de 5 minutos" : "TREND disponível em 5 minutos"}>TREND</button>
+              <button className={`volume-toggle ${showGarch ? "active" : ""}`} onClick={() => toggleVisibility("garch")}>GARCH</button>
+              <button className={`volume-toggle ${showHv ? "active" : ""}`} onClick={() => toggleVisibility("hv")}>HV252</button>
+              <button className={`volume-toggle ${showVwaps ? "active" : ""}`} onClick={() => toggleVisibility("anchoredVwaps")}>VWAP D/S/M</button><button className={`volume-toggle ${showVwapBands ? "active" : ""}`} aria-pressed={showVwapBands} title="Bandas de desvio padrão da VWAP diária da sessão" onClick={() => toggleVisibility("vwapBands")}>VWAP BANDS</button>
+              <button className={`volume-toggle ${showPreviousLevels ? "active" : ""}`} onClick={() => toggleVisibility("previousLevels")}>H/L anteriores</button>
+               <button className={`volume-toggle ${showSessionVolumeProfile ? "active" : ""}`} aria-pressed={showSessionVolumeProfile} title="Volume Profile da sessão local · Value Area, VAL, VAH e HVNs" onClick={() => toggleVisibility("profile")}>VP</button><button className={`volume-toggle ${showPreviousSessionProfile ? "active" : ""}`} aria-pressed={showPreviousSessionProfile} title="Projeta VAL, POC e VAH do perfil da sessão anterior" onClick={() => toggleVisibility("previousProfile")}>VP ZONES</button>
+              <button className={`volume-toggle ${showVolumeAnomalies ? "active" : ""}`} onClick={() => toggleVisibility("volume")}>Vol. alto</button>
+              <button className={`volume-toggle ${showReversal ? "active" : ""}`} onClick={() => toggleVisibility("reversal")}>Reversão</button>
+              <button className={`volume-toggle ${showBreakout ? "active" : ""}`} onClick={() => toggleVisibility("breakout")}>Rompimento</button>
+              <button className={`volume-toggle ${showVwapDeviation ? "active" : ""}`} onClick={() => toggleVisibility("dv")}>DV</button>
+              <button className={`volume-toggle ${showTrend && trendAvailable ? "active" : ""}`} onClick={() => toggleVisibility("trend")} disabled={!trendAvailable} title={trendAvailable ? "Sinais TREND calculados em candles fechados de 5 minutos" : "TREND disponível em 5 minutos"}>TREND</button>
+              <button className={`volume-toggle ${monochrome ? "active" : ""}`} aria-pressed={monochrome} title="Alterna os overlays para tons monocromáticos em todos os gráficos" onClick={() => toggleVisibility("monochrome")}>MONO</button>
+              <button className={`volume-toggle ${riskRewardMode ? "active" : ""}`} aria-pressed={riskRewardMode} title="Ative e marque entrada e stop em qualquer gráfico" onClick={toggleRiskReward}>R:R</button>
+              <button className="volume-toggle" title="Limpa as marcações R:R de todos os gráficos" onClick={clearRiskReward}>LIMPAR R:R</button>
               <span className="tradfi-chart-source">{indicators?.zones.status === "ready" ? `σ diário · ${indicators.zones.observations ?? 0} retornos` : "Aguardando histórico diário"}</span>
             </div>
             <div className="chart-preset-toolbar tradfi-layout-toolbar" role="group" aria-label="Layouts de gráficos">
@@ -467,8 +496,8 @@ export default function TradfiTerminal({ embedded = false, initialCategory = "in
               <span><i style={{ background: "linear-gradient(90deg,#f05ccc 50%,#b9e64f 50%)" }}/>M−1 H/L</span>
             </div>
             <div className={`tradfi-chart-grid preset-${chartLayout}`}>
-              <section className="tradfi-chart-tile tradfi-primary-tile"><header className="tradfi-chart-tile-head"><InstrumentSelect value={symbol} instruments={assetCatalog.length ? assetCatalog : instruments.map(item => ({ ...item, market: "tradfi" as const }))} onChange={next => { setSymbol(next); onPrimarySymbolChange?.(next); }} label="Ativo do gráfico principal"/><span>{interval.toUpperCase()} · {isHyperliquidInstrument(selected?.category) ? "HYPERLIQUID" : "BINGX"} · PRINCIPAL</span></header><div className="tradfi-grid-chartarea">{loading ? <div className="loading">Carregando candles…</div> : candles.length ? <MarketChart key={`${symbol}:${interval}:${mainChartStyle}`} candles={candles} symbol={symbol} interval={interval} seriesStyle={mainChartStyle} zones={indicators?.zones ?? null} showGarch={showGarch} showHv={showHv} showVolumeAnomalies={showVolumeAnomalies} overlays={indicators?.overlays ?? null} showVwaps={showVwaps} showVwapBands={showVwapBands} showPreviousLevels={showPreviousLevels} showSessionVolumeProfile={showSessionVolumeProfile} showPreviousSessionProfile={showPreviousSessionProfile} signals={showReversal ? indicators?.reversal.signals ?? emptySignals : emptySignals} breakoutSignals={showBreakout ? indicators?.breakout.signals ?? emptySignals : emptySignals} trendSignals={chartTrendSignals} vwapDeviationSignals={chartVwapDeviationSignals}/> : <div className="chartfallback">Sem candles para a sessão atual.</div>}</div></section>
-              {secondarySymbols.slice(0, chartLayout === "dual" ? 1 : chartLayout === "six" ? 5 : chartLayout === "standard" ? 2 : 0).map((secondarySymbol, index) => secondarySymbol ? <CrossMarketMiniChart key={index} symbol={secondarySymbol} onSymbolChange={next => setSecondarySymbols(current => { const duplicate = current.findIndex((value, itemIndex) => itemIndex !== index && value === next); if (duplicate >= 0) { const copy = [...current]; copy[index] = next; copy[duplicate] = current[index]; return copy; } return current.map((value, itemIndex) => itemIndex === index ? next : value); })} assetCatalog={assetCatalog} quote={quotes[secondarySymbol]} visibility={{ garch: showGarch, hv: showHv, volume: showVolumeAnomalies, vwaps: showVwaps, vwapBands: showVwapBands, previous: showPreviousLevels, profile: showSessionVolumeProfile, previousProfile: showPreviousSessionProfile, monochrome: false, reversal: showReversal, breakout: showBreakout, trend: showTrend, dv: showVwapDeviation }} signalParams={{ minSigma: 1, touchTolerancePct: 0.1, minReversalScore: 50, cooldownCandles: 10, buyEnabled: true, sellEnabled: true, garchSignalEnabled: true, hvSignalEnabled: true, volumeFilterEnabled: true, breakoutPercentile: 10, breakoutVolumeMultiple: 2, breakoutAtrMultiple: 0.15, breakoutBuyEnabled: true, breakoutSellEnabled: true, dvVolumeHigh, dvVolumeLow, dvSpreadWide, dvSpreadNarrow, dvCloseExtreme, dvAveragePeriods }} indicatorParams={indicatorParams} indicatorVisibility={indicatorVisibility} seriesStyle={mainChartStyleOverride ?? "candles"} interval={interval} riskRewardMode={false} riskRewardResetKey={0} onRiskRewardComplete={() => undefined}/> : null)}
+              <section className="tradfi-chart-tile tradfi-primary-tile"><header className="tradfi-chart-tile-head"><InstrumentSelect value={symbol} instruments={assetCatalog.length ? assetCatalog : instruments.map(item => ({ ...item, market: "tradfi" as const }))} onChange={next => { setSymbol(next); onPrimarySymbolChange?.(next); }} label="Ativo do gráfico principal"/><span>{interval.toUpperCase()} · {isHyperliquidInstrument(selected?.category) ? "HYPERLIQUID" : "BINGX"} · PRINCIPAL</span></header><div className="tradfi-grid-chartarea">{loading ? <div className="loading">Carregando candles…</div> : candles.length ? <MarketChart key={`${symbol}:${interval}:${mainChartStyle}`} candles={candles} symbol={symbol} interval={interval} seriesStyle={mainChartStyle} zones={indicators?.zones ?? null} showGarch={showGarch} showHv={showHv} showVolumeAnomalies={showVolumeAnomalies} overlays={indicators?.overlays ?? null} showVwaps={showVwaps} showVwapBands={showVwapBands} showPreviousLevels={showPreviousLevels} showSessionVolumeProfile={showSessionVolumeProfile} showPreviousSessionProfile={showPreviousSessionProfile} monochrome={monochrome} riskRewardMode={riskRewardMode} riskRewardLevels={riskRewardLevels} onRiskRewardPoint={placeRiskRewardPoint} onRiskRewardLevelChange={changeRiskRewardLevel} signals={showReversal ? indicators?.reversal.signals ?? emptySignals : emptySignals} breakoutSignals={showBreakout ? indicators?.breakout.signals ?? emptySignals : emptySignals} trendSignals={chartTrendSignals} vwapDeviationSignals={chartVwapDeviationSignals}/> : <div className="chartfallback">Sem candles para a sessão atual.</div>}</div></section>
+              {secondarySymbols.slice(0, chartLayout === "dual" ? 1 : chartLayout === "six" ? 5 : chartLayout === "standard" ? 2 : 0).map((secondarySymbol, index) => secondarySymbol ? <CrossMarketMiniChart key={index} symbol={secondarySymbol} onSymbolChange={next => setSecondarySymbols(current => { const duplicate = current.findIndex((value, itemIndex) => itemIndex !== index && value === next); if (duplicate >= 0) { const copy = [...current]; copy[index] = next; copy[duplicate] = current[index]; return copy; } return current.map((value, itemIndex) => itemIndex === index ? next : value); })} assetCatalog={assetCatalog} quote={quotes[secondarySymbol]} visibility={{ garch: showGarch, hv: showHv, volume: showVolumeAnomalies, vwaps: showVwaps, vwapBands: showVwapBands, previous: showPreviousLevels, profile: showSessionVolumeProfile, previousProfile: showPreviousSessionProfile, monochrome, reversal: showReversal, breakout: showBreakout, trend: showTrend, dv: showVwapDeviation }} signalParams={{ minSigma: 1, touchTolerancePct: 0.1, minReversalScore: 50, cooldownCandles: 10, buyEnabled: true, sellEnabled: true, garchSignalEnabled: true, hvSignalEnabled: true, volumeFilterEnabled: true, breakoutPercentile: 10, breakoutVolumeMultiple: 2, breakoutAtrMultiple: 0.15, breakoutBuyEnabled: true, breakoutSellEnabled: true, dvVolumeHigh, dvVolumeLow, dvSpreadWide, dvSpreadNarrow, dvCloseExtreme, dvAveragePeriods }} indicatorParams={indicatorParams} indicatorVisibility={indicatorVisibility} seriesStyle={mainChartStyleOverride} interval={interval} riskRewardMode={riskRewardMode} riskRewardResetKey={riskRewardResetKey} onRiskRewardComplete={() => setRiskRewardMode(false)}/> : null)}
             </div>
             <div className="tradfi-signal-summary">
               <div><span className="tradfi-signal-label">RADAR DE REVERSÃO · MODELO INDEPENDENTE</span><strong className={indicators?.reversal.latest?.direction === "BUY" ? "pos" : indicators?.reversal.latest?.direction === "SELL" ? "neg" : ""}>{indicators?.reversal.latest ? `${indicators.reversal.latest.direction} · ${indicators.reversal.latest.score}/100 · ${indicators.reversal.latest.source} ${indicators.reversal.latest.sigma}σ` : "Sem sinal confirmado recente"}</strong><small>{indicators?.reversal.latest?.pattern ?? "Bandas diárias GARCH/HV252 · mínimo 1σ · candle fechado"}</small></div>

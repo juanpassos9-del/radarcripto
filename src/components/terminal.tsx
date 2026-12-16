@@ -4,6 +4,7 @@ import { Bell, ChevronLeft, CircleHelp, Crosshair, Database, Maximize2, Radio, S
 import MarketChart, { type RiskRewardLevels } from "@/components/market-chart";
 import { CrossMarketMiniChart } from "@/components/tradfi-terminal";
 import MarketAlerts from "@/components/market-alerts";
+import { useChartControls, type ChartVisibility } from "@/components/chart-controls";
 import { fmtCompact, fmtPrice, fmtTime, getJson, getMarketWsBase, getMarketWsToken, marketDataLabel, type BreakoutSignalData, type Candle, type ChartOverlays, type MarketSnapshot, type ReversalSignalData, type TrendSignalData, type VolatilityZones, type VwapDeviationSignalData } from "@/lib/market";
 import { CRYPTO_ASSETS, CRYPTO_INSTRUMENTS, type UnifiedAsset, type UnifiedQuote } from "@/lib/assets";
 const intervals = ["1m", "5m", "15m", "1h", "4h", "1d"];
@@ -11,15 +12,27 @@ const nameOf = (symbol: string) => symbol.replace("USDT", "");
 type ChartPreset = "standard" | "dual" | "single" | "six";
 const chartPresetKey = "nexus-perpetual-chart-preset-v1";
 export default function Terminal({ embedded = false, primarySymbol, assetCatalog = CRYPTO_INSTRUMENTS, onPrimarySymbolChange, onQuoteUpdate, quotes = {} }: { embedded?: boolean; primarySymbol?: string; assetCatalog?: UnifiedAsset[]; onPrimarySymbolChange?: (symbol: string) => void; onQuoteUpdate?: (quotes: Record<string, UnifiedQuote>) => void; quotes?: Record<string, UnifiedQuote> }) {
+  const { interval, setInterval, seriesStyle, setSeriesStyle, visibility, setVisibility, riskRewardMode, setRiskRewardMode, riskRewardResetKey, setRiskRewardResetKey } = useChartControls();
+  const toggleVisibility = (key: keyof ChartVisibility) => setVisibility(current => ({ ...current, [key]: !current[key] }));
+  const showTrendSignals = visibility.trend;
+  const showVwapDeviation = visibility.dv;
+  const showGarchZones = visibility.garch;
+  const showHvZones = visibility.hv;
+  const showVolumeAnomalies = visibility.volume;
+  const showSessionVolumeProfile = visibility.profile;
+  const showPreviousSessionProfile = visibility.previousProfile;
+  const showAnchoredVwaps = visibility.anchoredVwaps;
+  const showVwapBands = visibility.vwapBands;
+  const showPreviousLevels = visibility.previousLevels;
+  const monochromeChart = visibility.monochrome;
+  const showReversal = visibility.reversal;
+  const showBreakout = visibility.breakout;
+  const mainChartStyle = seriesStyle ?? "candles";
   const [symbol, setSymbol] = useState(primarySymbol ?? "BTCUSDT");
   const [miniSymbols, setMiniSymbols] = useState(["ETHUSDT", "AAVEUSDT", "SOLUSDT", "LINKUSDT", "DOGEUSDT"]);
   const [chartPreset, setChartPreset] = useState<ChartPreset>("standard");
   const [chartPresetReady, setChartPresetReady] = useState(false);
   const [watchlistCollapsed, setWatchlistCollapsed] = useState(false);
-  const [interval, setInterval] = useState("5m");
-  const [mainChartStyle, setMainChartStyle] = useState<"candles" | "line">("candles");
-  const [riskRewardMode, setRiskRewardMode] = useState(false);
-  const [riskRewardResetKey, setRiskRewardResetKey] = useState(0);
   const [riskRewardLevels, setRiskRewardLevels] = useState<RiskRewardLevels>({ entry: null, stop: null });
   const [market] = useState<"perpetual">("perpetual");
   const selectedKeyRef = useRef("");
@@ -32,10 +45,8 @@ export default function Terminal({ embedded = false, primarySymbol, assetCatalog
   const [reversalData, setReversalData] = useState<ReversalSignalData | null>(null);
   const [breakoutData, setBreakoutData] = useState<BreakoutSignalData | null>(null);
   const [trendData, setTrendData] = useState<TrendSignalData | null>(null);
-  const [showTrendSignals, setShowTrendSignals] = useState(true);
   const [vwapDeviationData, setVwapDeviationData] = useState<VwapDeviationSignalData | null>(null);
   const [vwapDeviationError, setVwapDeviationError] = useState(false);
-  const [showVwapDeviation, setShowVwapDeviation] = useState(true);
   const [dvVolumeHigh, setDvVolumeHigh] = useState(1.8);
   const [dvVolumeLow, setDvVolumeLow] = useState(0.7);
   const [dvSpreadWide, setDvSpreadWide] = useState(1.5);
@@ -63,16 +74,7 @@ export default function Terminal({ embedded = false, primarySymbol, assetCatalog
   const [cooldownCandles, setCooldownCandles] = useState(10);
   const reversalRequestRef = useRef(0);
   const [volatility, setVolatility] = useState<VolatilityZones | null>(null);
-  const [showGarchZones, setShowGarchZones] = useState(true);
-  const [showHvZones, setShowHvZones] = useState(true);
-  const [showVolumeAnomalies, setShowVolumeAnomalies] = useState(true);
-  const [showSessionVolumeProfile, setShowSessionVolumeProfile] = useState(false);
-  const [showPreviousSessionProfile, setShowPreviousSessionProfile] = useState(false);
   const [chartOverlays, setChartOverlays] = useState<ChartOverlays | null>(null);
-  const [showAnchoredVwaps, setShowAnchoredVwaps] = useState(true);
-  const [showVwapBands, setShowVwapBands] = useState(false);
-  const [showPreviousLevels, setShowPreviousLevels] = useState(true);
-  const [monochromeChart, setMonochromeChart] = useState(false);
   const [fear, setFear] = useState<{ value: number | null; label: string; status: string; source: string } | null>(null);
   const [loading, setLoading] = useState(true);
   const [candleError, setCandleError] = useState("");
@@ -403,12 +405,12 @@ export default function Terminal({ embedded = false, primarySymbol, assetCatalog
   const latestBreakout = breakoutData?.latest ?? null;
   const chartSignals = useMemo(() => {
     const candleTimes = new Set(candles.map(candle => candle.time));
-    return (reversalData?.signals ?? []).filter(item => item.qualified && candleTimes.has(item.time));
-  }, [candles, reversalData]);
+    return showReversal ? (reversalData?.signals ?? []).filter(item => item.qualified && candleTimes.has(item.time)) : [];
+  }, [candles, reversalData, showReversal]);
   const chartBreakoutSignals = useMemo(() => {
     const candleTimes = new Set(candles.map(candle => candle.time));
-    return (breakoutData?.signals ?? []).filter(item => candleTimes.has(item.time));
-  }, [candles, breakoutData]);
+    return showBreakout ? (breakoutData?.signals ?? []).filter(item => candleTimes.has(item.time)) : [];
+  }, [candles, breakoutData, showBreakout]);
   const chartTrendSignals = useMemo(() => {
     const candleTimes = new Set(candles.map(candle => candle.time));
     return showTrendSignals && interval === "5m" ? (trendData?.signals ?? []).filter(item => candleTimes.has(item.time)) : [];
@@ -417,7 +419,7 @@ export default function Terminal({ embedded = false, primarySymbol, assetCatalog
     const candleTimes = new Set(candles.map(candle => candle.time));
     return showVwapDeviation ? (vwapDeviationData?.signals ?? []).filter(item => candleTimes.has(item.time)) : [];
   }, [candles, showVwapDeviation, vwapDeviationData]);
-  const miniChartVisibility = useMemo(() => ({ garch: showGarchZones, hv: showHvZones, volume: showVolumeAnomalies, vwaps: showAnchoredVwaps, vwapBands: showVwapBands, previous: showPreviousLevels, profile: showSessionVolumeProfile, previousProfile: showPreviousSessionProfile, monochrome: monochromeChart, reversal: true, breakout: true, trend: showTrendSignals, dv: showVwapDeviation }), [showGarchZones, showHvZones, showVolumeAnomalies, showAnchoredVwaps, showVwapBands, showPreviousLevels, showSessionVolumeProfile, showPreviousSessionProfile, monochromeChart, showTrendSignals, showVwapDeviation]);
+  const miniChartVisibility = useMemo(() => ({ garch: showGarchZones, hv: showHvZones, volume: showVolumeAnomalies, vwaps: showAnchoredVwaps, vwapBands: showVwapBands, previous: showPreviousLevels, profile: showSessionVolumeProfile, previousProfile: showPreviousSessionProfile, monochrome: monochromeChart, reversal: showReversal, breakout: showBreakout, trend: showTrendSignals, dv: showVwapDeviation }), [showGarchZones, showHvZones, showVolumeAnomalies, showAnchoredVwaps, showVwapBands, showPreviousLevels, showSessionVolumeProfile, showPreviousSessionProfile, monochromeChart, showTrendSignals, showVwapDeviation, showReversal, showBreakout]);
   const miniSignalParams = useMemo(() => ({ minSigma, touchTolerancePct, minReversalScore, cooldownCandles, buyEnabled, sellEnabled, garchSignalEnabled, hvSignalEnabled, volumeFilterEnabled, breakoutPercentile, breakoutVolumeMultiple, breakoutAtrMultiple, breakoutBuyEnabled, breakoutSellEnabled, dvVolumeHigh, dvVolumeLow, dvSpreadWide, dvSpreadNarrow, dvCloseExtreme, dvAveragePeriods }), [minSigma, touchTolerancePct, minReversalScore, cooldownCandles, buyEnabled, sellEnabled, garchSignalEnabled, hvSignalEnabled, volumeFilterEnabled, breakoutPercentile, breakoutVolumeMultiple, breakoutAtrMultiple, breakoutBuyEnabled, breakoutSellEnabled, dvVolumeHigh, dvVolumeLow, dvSpreadWide, dvSpreadNarrow, dvCloseExtreme, dvAveragePeriods]);
   const latestVwapDeviation = vwapDeviationData?.latest ?? null;
   const sigmaDistance = current?.price != null && volatility?.reference != null && volatility.garch?.dailyVol ? Math.log(current.price / volatility.reference) / volatility.garch.dailyVol : null;
@@ -429,7 +431,7 @@ export default function Terminal({ embedded = false, primarySymbol, assetCatalog
       setRiskRewardLevels(current => ({ ...current, stop: price }));
       setRiskRewardMode(false);
     }
-  }, [riskRewardLevels]);
+  }, [riskRewardLevels, setRiskRewardMode]);
   const changeRiskRewardLevel = useCallback((level: keyof RiskRewardLevels, price: number) => {
     setRiskRewardLevels(current => ({ ...current, [level]: price }));
   }, []);
@@ -445,7 +447,6 @@ export default function Terminal({ embedded = false, primarySymbol, assetCatalog
       : "";
 
   useEffect(() => {
-    setRiskRewardMode(false);
     setRiskRewardLevels({ entry: null, stop: null });
   }, [symbol, interval]);
 
@@ -490,7 +491,7 @@ export default function Terminal({ embedded = false, primarySymbol, assetCatalog
           <span className="subtle">LAYOUT</span>
           {([ ["standard", "1 grande + 2 menores"], ["dual", "2 gráficos iguais"], ["single", "1 gráfico"], ["six", "6 gráficos"] ] as [ChartPreset, string][]).map(([preset, label]) => <button key={preset} type="button" className={`chart-preset-button ${chartPreset === preset ? "active" : ""}`} title={label} aria-label={`Layout: ${label}`} aria-pressed={chartPreset === preset} onClick={() => setChartPreset(preset)}><span className={`chart-layout-icon layout-icon-${preset}`} aria-hidden="true">{Array.from({ length: preset === "standard" ? 3 : preset === "dual" ? 2 : preset === "single" ? 1 : 6 }, (_, index) => <i key={index}/>)}</span></button>)}
         </div>
-          <div className="shared-chart-tools"><span className="subtle">TF</span>{intervals.map(tf => <button key={tf} className={interval === tf ? "active" : ""} onClick={() => setInterval(tf)}>{tf.toUpperCase()}</button>)}<button className={`volume-toggle ${mainChartStyle === "candles" ? "active" : ""}`} aria-pressed={mainChartStyle === "candles"} onClick={() => setMainChartStyle("candles")}>CANDLE</button><button className={`volume-toggle ${mainChartStyle === "line" ? "active" : ""}`} aria-pressed={mainChartStyle === "line"} onClick={() => setMainChartStyle("line")}>LINHA</button><button className={showGarchZones ? "active" : ""} onClick={() => setShowGarchZones(v => !v)}>GARCH</button><button className={showHvZones ? "active" : ""} onClick={() => setShowHvZones(v => !v)}>HV252</button><button className={`volume-toggle ${showSessionVolumeProfile ? "active" : ""}`} title="Volume Profile da sessão (horário de São Paulo) com Value Area, VAL, VAH e HVNs" aria-pressed={showSessionVolumeProfile} onClick={() => setShowSessionVolumeProfile(value => !value)}>VP</button><button className={`volume-toggle ${showPreviousSessionProfile ? "active" : ""}`} title="Projeta VAL, POC e VAH do perfil da sessão anterior" aria-pressed={showPreviousSessionProfile} onClick={() => setShowPreviousSessionProfile(value => !value)}>VP ZONES</button><button className={`volume-toggle ${showAnchoredVwaps ? "active" : ""}`} title="Exibe VWAPs ancoradas no início do dia, semana e mês UTC" onClick={() => setShowAnchoredVwaps(v => !v)}>VWAP D/S/M</button><button className={`volume-toggle ${showVwapBands ? "active" : ""}`} title="Bandas de desvio padrão da VWAP diária da sessão" aria-pressed={showVwapBands} onClick={() => setShowVwapBands(value => !value)}>VWAP BANDS</button><button className={`volume-toggle ${showPreviousLevels ? "active" : ""}`} title="Exibe máximas e mínimas do dia, semana e mês anteriores (UTC)" onClick={() => setShowPreviousLevels(v => !v)}>H/L ANT.</button><button className={`volume-toggle ${monochromeChart ? "active" : ""}`} title="Alterna as cores das zonas GARCH/HV252, VWAPs e máximas/mínimas anteriores" aria-pressed={monochromeChart} onClick={() => setMonochromeChart(value => !value)}>MONO</button><button className={`volume-toggle ${showVolumeAnomalies ? "active" : ""}`} title="Destaca candles com volume de pelo menos 1,5× a média dos 20 candles anteriores" onClick={() => setShowVolumeAnomalies(v => !v)}>VOL ≥1,5×</button><button className={`volume-toggle ${showVwapDeviation ? "active" : ""}`} title="Sinais DV de rejeição em desvios da VWAP diária" aria-pressed={showVwapDeviation} onClick={() => setShowVwapDeviation(value => !value)}>DV</button><button className={`volume-toggle ${showTrendSignals ? "active" : ""}`} title={interval === "5m" ? "Sinais TREND de tendência no perpétuo 5m" : "TREND disponível no perpétuo 5m"} aria-pressed={showTrendSignals} disabled={interval !== "5m"} onClick={() => setShowTrendSignals(value => !value)}>TREND</button><button className={`volume-toggle ${riskRewardMode ? "active" : ""}`} title="Marque entrada e stop; os alvos de 1R e 2R são projetados automaticamente" aria-pressed={riskRewardMode} onClick={() => { const next = !riskRewardMode; setRiskRewardLevels({ entry: null, stop: null }); setRiskRewardMode(next); setRiskRewardResetKey(value => value + 1); }}>R:R</button><button className="volume-toggle" title="Limpar desenho de risco e ganho" onClick={() => { setRiskRewardLevels({ entry: null, stop: null }); setRiskRewardMode(false); setRiskRewardResetKey(value => value + 1); }}>LIMPAR R:R</button>{riskRewardGuide && <span className={`risk-reward-guide ${riskRewardMode ? "drawing" : riskRewardValid ? "valid" : riskRewardHasLevels ? "invalid" : ""}`} aria-live="polite">{riskRewardGuide}</span>}<span style={{ marginLeft: "auto" }} className="subtle"><Crosshair size={12}/></span></div>
+          <div className="shared-chart-tools"><span className="subtle">TF</span>{intervals.map(tf => <button key={tf} className={interval === tf ? "active" : ""} onClick={() => setInterval(tf)}>{tf.toUpperCase()}</button>)}<button className={`volume-toggle ${mainChartStyle === "candles" ? "active" : ""}`} aria-pressed={mainChartStyle === "candles"} onClick={() => setSeriesStyle("candles")}>CANDLE</button><button className={`volume-toggle ${mainChartStyle === "line" ? "active" : ""}`} aria-pressed={mainChartStyle === "line"} onClick={() => setSeriesStyle("line")}>LINHA</button><button className={showGarchZones ? "active" : ""} onClick={() => toggleVisibility("garch")}>GARCH</button><button className={showHvZones ? "active" : ""} onClick={() => toggleVisibility("hv")}>HV252</button><button className={`volume-toggle ${showSessionVolumeProfile ? "active" : ""}`} title="Volume Profile da sessão (horário de São Paulo) com Value Area, VAL, VAH e HVNs" aria-pressed={showSessionVolumeProfile} onClick={() => toggleVisibility("profile")}>VP</button><button className={`volume-toggle ${showPreviousSessionProfile ? "active" : ""}`} title="Projeta VAL, POC e VAH do perfil da sessão anterior" aria-pressed={showPreviousSessionProfile} onClick={() => toggleVisibility("previousProfile")}>VP ZONES</button><button className={`volume-toggle ${showAnchoredVwaps ? "active" : ""}`} title="Exibe VWAPs ancoradas no início do dia, semana e mês UTC" onClick={() => toggleVisibility("anchoredVwaps")}>VWAP D/S/M</button><button className={`volume-toggle ${showVwapBands ? "active" : ""}`} title="Bandas de desvio padrão da VWAP diária da sessão" aria-pressed={showVwapBands} onClick={() => toggleVisibility("vwapBands")}>VWAP BANDS</button><button className={`volume-toggle ${showPreviousLevels ? "active" : ""}`} title="Exibe máximas e mínimas do dia, semana e mês anteriores (UTC)" onClick={() => toggleVisibility("previousLevels")}>H/L ANT.</button><button className={`volume-toggle ${monochromeChart ? "active" : ""}`} title="Alterna as cores das zonas GARCH/HV252, VWAPs e máximas/mínimas anteriores" aria-pressed={monochromeChart} onClick={() => toggleVisibility("monochrome")}>MONO</button><button className={`volume-toggle ${showVolumeAnomalies ? "active" : ""}`} title="Destaca candles com volume de pelo menos 1,5× a média dos 20 candles anteriores" onClick={() => toggleVisibility("volume")}>VOL ≥1,5×</button><button className={`volume-toggle ${showReversal ? "active" : ""}`} aria-pressed={showReversal} onClick={() => toggleVisibility("reversal")}>REV</button><button className={`volume-toggle ${showBreakout ? "active" : ""}`} aria-pressed={showBreakout} onClick={() => toggleVisibility("breakout")}>ROMP</button><button className={`volume-toggle ${showVwapDeviation ? "active" : ""}`} title="Sinais DV de rejeição em desvios da VWAP diária" aria-pressed={showVwapDeviation} onClick={() => toggleVisibility("dv")}>DV</button><button className={`volume-toggle ${showTrendSignals ? "active" : ""}`} title={interval === "5m" ? "Sinais TREND de tendência no perpétuo 5m" : "TREND disponível no perpétuo 5m"} aria-pressed={showTrendSignals} disabled={interval !== "5m"} onClick={() => toggleVisibility("trend")}>TREND</button><button className={`volume-toggle ${riskRewardMode ? "active" : ""}`} title="Marque entrada e stop; os alvos de 1R e 2R são projetados automaticamente" aria-pressed={riskRewardMode} onClick={() => { const next = !riskRewardMode; setRiskRewardLevels({ entry: null, stop: null }); setRiskRewardMode(next); setRiskRewardResetKey(value => value + 1); }}>R:R</button><button className="volume-toggle" title="Limpar desenho de risco e ganho" onClick={() => { setRiskRewardLevels({ entry: null, stop: null }); setRiskRewardMode(false); setRiskRewardResetKey(value => value + 1); }}>LIMPAR R:R</button>{riskRewardGuide && <span className={`risk-reward-guide ${riskRewardMode ? "drawing" : riskRewardValid ? "valid" : riskRewardHasLevels ? "invalid" : ""}`} aria-live="polite">{riskRewardGuide}</span>}<span style={{ marginLeft: "auto" }} className="subtle"><Crosshair size={12}/></span></div>
         <div className={`chart-preset-layout preset-${chartPreset}`}>
         <section className="panel mainchart"><div className="assetbar"><div><h2>{nameOf(symbol)} <span style={{ color: "#7b8795", fontWeight: 400 }}>/ USD</span></h2><span className="subtle">HYPERLIQUID · PERP</span></div><span className="largeprice mono">{fmtPrice(current?.price, current?.price && current.price < 10 ? 4 : 2)}</span><span className={`asset-change ${directionClass(current?.change24h)}`}>{current?.change24h == null ? "—" : `${current.change24h >= 0 ? "+" : ""}${current.change24h.toFixed(2)}%`}</span><button className="iconbtn" title="Tela cheia" onClick={() => document.querySelector(".mainchart")?.requestFullscreen()}><Maximize2 size={14}/></button></div>
           <div className="chart-overlay-strip"><div className="chart-overlay-legend">{showAnchoredVwaps && <><span><i style={{ background: monochromeChart ? "rgba(255,255,255,0.92)" : "#f0bd61" }}/>VWAP D</span><span><i style={{ background: monochromeChart ? "rgba(205,205,205,0.78)" : "#4d9bff" }}/>VWAP S</span><span><i style={{ background: monochromeChart ? "rgba(155,155,155,0.68)" : "#bd82ff" }}/>VWAP M</span></>}{showVwapBands && <span><i style={{ background: monochromeChart ? "#c3c3c3" : "#48d6c8" }}/>VWAP ±1/2/3σ</span>}{showPreviousLevels && <><span><i style={{ background: monochromeChart ? "linear-gradient(90deg,rgba(255,255,255,0.76) 50%,rgba(220,220,220,0.68) 50%)" : "linear-gradient(90deg,#e5ef4a 50%,#55c9f0 50%)" }}/>D−1 H/L</span><span><i style={{ background: monochromeChart ? "linear-gradient(90deg,rgba(185,185,185,0.66) 50%,rgba(160,160,160,0.6) 50%)" : "linear-gradient(90deg,#ff9238 50%,#1de0c6 50%)" }}/>S−1 H/L</span><span><i style={{ background: monochromeChart ? "linear-gradient(90deg,rgba(130,130,130,0.58) 50%,rgba(110,110,110,0.52) 50%)" : "linear-gradient(90deg,#f05ccc 50%,#b9e64f 50%)" }}/>M−1 H/L</span></>}</div></div>
@@ -499,7 +500,7 @@ export default function Terminal({ embedded = false, primarySymbol, assetCatalog
         </section>
 
       {chartPreset !== "single" && <div className="perpetual-secondary-grid" aria-label="Gráficos auxiliares">
-        {miniSymbols.slice(0, chartPreset === "dual" ? 1 : chartPreset === "six" ? 5 : 2).map((miniSymbol, index) => <CrossMarketMiniChart key={index} symbol={miniSymbol} onSymbolChange={next => setMiniSymbols(current => current.map((value, itemIndex) => itemIndex === index ? next : value))} assetCatalog={assetCatalog} quote={quotes[miniSymbol] ?? (markets[miniSymbol] ? { price: markets[miniSymbol].price, changePercent: markets[miniSymbol].change24h } : undefined)} snapshot={markets[miniSymbol]} visibility={miniChartVisibility} signalParams={miniSignalParams} indicatorParams={{ dvVolumeHigh, dvVolumeLow, dvSpreadWide, dvSpreadNarrow, dvCloseExtreme, dvAveragePeriods }} indicatorVisibility={{ garch: showGarchZones, hv: showHvZones, vwaps: showAnchoredVwaps, vwapBands: showVwapBands, previousLevels: showPreviousLevels, volumeAnomalies: showVolumeAnomalies, profile: showSessionVolumeProfile, previousProfile: showPreviousSessionProfile, reversal: true, breakout: true, trend: showTrendSignals, vwapDeviation: showVwapDeviation }} seriesStyle={mainChartStyle} interval={interval} riskRewardMode={riskRewardMode} riskRewardResetKey={riskRewardResetKey} onRiskRewardComplete={() => setRiskRewardMode(false)}/>) }
+        {miniSymbols.slice(0, chartPreset === "dual" ? 1 : chartPreset === "six" ? 5 : 2).map((miniSymbol, index) => <CrossMarketMiniChart key={index} symbol={miniSymbol} onSymbolChange={next => setMiniSymbols(current => current.map((value, itemIndex) => itemIndex === index ? next : value))} assetCatalog={assetCatalog} quote={quotes[miniSymbol] ?? (markets[miniSymbol] ? { price: markets[miniSymbol].price, changePercent: markets[miniSymbol].change24h } : undefined)} snapshot={markets[miniSymbol]} visibility={miniChartVisibility} signalParams={miniSignalParams} indicatorParams={{ dvVolumeHigh, dvVolumeLow, dvSpreadWide, dvSpreadNarrow, dvCloseExtreme, dvAveragePeriods }} indicatorVisibility={{ garch: showGarchZones, hv: showHvZones, vwaps: showAnchoredVwaps, vwapBands: showVwapBands, previousLevels: showPreviousLevels, volumeAnomalies: showVolumeAnomalies, profile: showSessionVolumeProfile, previousProfile: showPreviousSessionProfile, monochrome: monochromeChart, reversal: showReversal, breakout: showBreakout, trend: showTrendSignals, vwapDeviation: showVwapDeviation }} seriesStyle={mainChartStyle} interval={interval} riskRewardMode={riskRewardMode} riskRewardResetKey={riskRewardResetKey} onRiskRewardComplete={() => setRiskRewardMode(false)}/>) }
       </div>
       }
       </div>
@@ -546,7 +547,7 @@ export default function Terminal({ embedded = false, primarySymbol, assetCatalog
           <section className="panel" id="vwap-deviation-signals"><div className="panelhead"><span className="paneltitle">Retorno à VWAP · DV {nameOf(symbol)}</span><span className={`badge ${latestVwapDeviation?.direction === "BUY" ? "good" : latestVwapDeviation?.direction === "SELL" ? "neg" : ""}`}>{vwapDeviationError ? "INDISPONÍVEL" : latestVwapDeviation ? `ÚLTIMO ${latestVwapDeviation.direction}` : "SEM SINAL"}</span></div>
             <div className="reversal-body">
               {vwapDeviationError ? <div className="loading">Sinais DV indisponíveis no momento.</div> : vwapDeviationData?.status === "unsupported_interval" ? <div className="loading compact">DV disponível apenas em períodos intradiários.</div> : vwapDeviationData?.status === "insufficient_history" ? <div className="loading compact">Aguardando histórico para médias e confirmação dos padrões.</div> : latestVwapDeviation ? <><div className={`reversal-score ${latestVwapDeviation.direction === "BUY" ? "pos" : "neg"}`}><strong>DV {latestVwapDeviation.sigma} · {latestVwapDeviation.direction}</strong><span>{latestVwapDeviation.modelLabels.join(" + ")}</span></div><div className="reversal-description">Confirmação {fmtPrice(latestVwapDeviation.price)} · banda {fmtPrice(latestVwapDeviation.bandPrice)}</div><div className="reversal-description">RVOL {latestVwapDeviation.volumeRatio.toFixed(2)}× · amplitude {latestVwapDeviation.relativeSpread.toFixed(2)}× · CLV {latestVwapDeviation.closeLocation.toFixed(2)}</div><div className="reversal-description">Candle confirmado · {fmtTime(latestVwapDeviation.time * 1000)}</div></> : <div className="loading compact">Aguardando rejeição e confirmação de absorção, upthrust/shakeout ou reteste.</div>}
-              <div className="signal-toggles"><button className={`signal-toggle ${showVwapDeviation ? "active" : ""}`} onClick={() => setShowVwapDeviation(value => !value)}>{showVwapDeviation ? "DV NO GRÁFICO" : "DV OCULTO"}</button></div>
+              <div className="signal-toggles"><button className={`signal-toggle ${showVwapDeviation ? "active" : ""}`} onClick={() => toggleVisibility("dv")}>{showVwapDeviation ? "DV NO GRÁFICO" : "DV OCULTO"}</button></div>
               <div className="dv-settings-grid"><label>RVOL alto<input type="number" min="1" max="10" step="0.1" value={dvVolumeHigh} onChange={event => setDvVolumeHigh(Math.min(10, Math.max(1, Number(event.target.value) || 1.8)))} /></label><label>RVOL baixo<input type="number" min="0" max="2" step="0.1" value={dvVolumeLow} onChange={event => setDvVolumeLow(Math.min(2, Math.max(0, Number(event.target.value) || 0.7)))} /></label><label>Amplitude larga<input type="number" min="0.1" max="10" step="0.1" value={dvSpreadWide} onChange={event => setDvSpreadWide(Math.min(10, Math.max(0.1, Number(event.target.value) || 1.5)))} /></label><label>Amplitude estreita<input type="number" min="0" max="2" step="0.1" value={dvSpreadNarrow} onChange={event => setDvSpreadNarrow(Math.min(2, Math.max(0, Number(event.target.value) || 0.7)))} /></label><label>CLV extremo<input type="number" min="0.5" max="1" step="0.05" value={dvCloseExtreme} onChange={event => setDvCloseExtreme(Math.min(1, Math.max(0.5, Number(event.target.value) || 0.7)))} /></label><label>Médias · candles<input type="number" min="5" max="100" step="1" value={dvAveragePeriods} onChange={event => setDvAveragePeriods(Math.min(100, Math.max(5, Number(event.target.value) || 20)))} /></label></div>
               <div className="reversal-foot">DV 1, DV 2 e DV 3 correspondem a 1σ, 2σ e 3σ; os três modelos podem confirmar. RVOL e amplitude comparam à média dos {dvAveragePeriods} candles anteriores. CLV mede o fechamento dentro da faixa do candle. Bandas internas; candles fechados; OHLCV do contrato Hyperliquid; sem ordens.</div>
             </div>

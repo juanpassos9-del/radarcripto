@@ -5,6 +5,7 @@ import { ChevronLeft, Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Terminal from "@/components/terminal";
 import TradfiTerminal from "@/components/tradfi-terminal";
+import { ChartControlsProvider } from "@/components/chart-controls";
 import { ASSET_CATEGORY_LABELS, ASSET_CATEGORY_ORDER, CRYPTO_INSTRUMENTS, type AssetCategory, type UnifiedAsset, type UnifiedQuote } from "@/lib/assets";
 import { fmtPrice, getJson } from "@/lib/market";
 
@@ -109,12 +110,12 @@ export default function Home() {
             </div>
           </>}
         </aside>
-        <div className="unified-terminal-content">
+        <ChartControlsProvider><div className="unified-terminal-content">
           {isCrypto
             ? <Terminal key="crypto-terminal" embedded primarySymbol={selectedSymbol} assetCatalog={assets} quotes={quotes} onPrimarySymbolChange={selectMainAsset} onQuoteUpdate={mergeQuotes}/>
             : <TradfiTerminal key="tradfi-terminal" embedded initialCategory={selectedAsset.category as Exclude<AssetCategory, "crypto">} primarySymbol={selectedSymbol} assetCatalog={assets} quotes={quotes} onPrimarySymbolChange={selectMainAsset} onQuoteUpdate={mergeQuotes}/>
           }
-        </div>
+        </div></ChartControlsProvider>
       </div>
     </div>
   </main>;
