@@ -1,12 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentProps, type Dispatch, type SetStateAction } from "react";
 import { ArrowLeft, ChevronLeft, ChevronRight, Search, Wifi } from "lucide-react";
 import MarketChart from "@/components/market-chart";
-import { fmtCompact, fmtPrice, fmtTime, getJson, getMarketWsBase, getMarketWsToken, type BreakoutSignalData, type Candle, type ChartOverlays, type ReversalSignalData, type TrendSignalData, type VolatilityZones, type VwapDeviationSignalData } from "@/lib/market";
+import PerpetualMiniChart from "@/components/perpetual-mini-chart";
+import { fmtCompact, fmtPrice, fmtTime, getJson, getMarketWsBase, getMarketWsToken, type BreakoutSignalData, type Candle, type ChartOverlays, type MarketSnapshot, type ReversalSignalData, type TrendSignalData, type VolatilityZones, type VwapDeviationSignalData } from "@/lib/market";
+import { ASSET_CATEGORY_LABELS, ASSET_CATEGORY_ORDER, type AssetCategory, type UnifiedAsset, type UnifiedQuote } from "@/lib/assets";
 
-type Instrument = { symbol: string; name: string; category: "indices" | "forex" | "commodities" | "stocks" | "rates"; minimumNotional?: number; pricePrecision?: number; quoteVolume24h?: number };
+export type Instrument = { symbol: string; name: string; category: Exclude<AssetCategory, "crypto">; minimumNotional?: number; pricePrecision?: number; quoteVolume24h?: number };
 type TradfiMarket = {
   source: string; receivedAt: number;
   ticker: { price: number; change24h: number; high24h: number | null; low24h: number | null; quoteVolume24h: number; eventTime: number };
@@ -21,14 +23,12 @@ const chartPreferenceKey = "nexus-tradfi-chart-selection-v2";
 const watchlistPreferenceKey = "nexus-tradfi-watchlist-collapsed-v1";
 const chartLayouts: [TradfiChartLayout, string][] = [["standard", "1 grande + 2 menores"], ["dual", "2 gráficos iguais"], ["single", "1 gráfico"], ["six", "6 gráficos"]];
 const defaultChartSymbols = ["NCSISP5002USD-USDT", "NCSINASDAQ1002USD-USDT", "NCCOGOLD2USD-USDT", "NCCO1OILWTI2USD-USDT", "HL:PARA:10Y", "HL:PARA:30Y"];
-const instrumentCategoryOrder: Instrument["category"][] = ["indices", "forex", "commodities", "stocks", "rates"];
-const instrumentCategoryLabels: Record<Instrument["category"], string> = { indices: "Índices", forex: "Forex", commodities: "Commodities", stocks: "Stocks", rates: "Treasuries · Hyperliquid" };
-const isHyperliquidInstrument = (category?: Instrument["category"]) => category === "stocks" || category === "rates";
-function InstrumentSelect({ value, instruments, onChange, label }: { value: string; instruments: Instrument[]; onChange: (value: string) => void; label: string }) {
+const isHyperliquidInstrument = (category?: AssetCategory) => category === "stocks" || category === "rates";
+function InstrumentSelect({ value, instruments, onChange, label }: { value: string; instruments: UnifiedAsset[]; onChange: (value: string) => void; label: string }) {
   return <select value={value} onChange={event => onChange(event.target.value)} aria-label={label}>
-    {instrumentCategoryOrder.map(group => {
+    {ASSET_CATEGORY_ORDER.map(group => {
       const grouped = instruments.filter(item => item.category === group).slice().sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
-      return grouped.length ? <optgroup key={group} label={instrumentCategoryLabels[group]}>{grouped.map(item => <option key={item.symbol} value={item.symbol}>{item.name} · {item.symbol}</option>)}</optgroup> : null;
+      return grouped.length ? <optgroup key={group} label={ASSET_CATEGORY_LABELS[group]}>{grouped.map(item => <option key={item.symbol} value={item.symbol}>{item.name} · {item.symbol}</option>)}</optgroup> : null;
     })}
   </select>;
 }
@@ -109,10 +109,12 @@ function useTradfiCandleStream(symbol: string, interval: string, setCandles: Dis
   }, [symbol, interval, setCandles]);
 }
 
-type IndicatorParams = { dvVolumeHigh: number; dvVolumeLow: number; dvSpreadWide: number; dvSpreadNarrow: number; dvCloseExtreme: number; dvAveragePeriods: number };
-type IndicatorVisibility = { garch: boolean; hv: boolean; vwaps: boolean; vwapBands: boolean; previousLevels: boolean; volumeAnomalies: boolean; profile: boolean; previousProfile: boolean; reversal: boolean; breakout: boolean; trend: boolean; vwapDeviation: boolean };
+export type IndicatorParams = { dvVolumeHigh: number; dvVolumeLow: number; dvSpreadWide: number; dvSpreadNarrow: number; dvCloseExtreme: number; dvAveragePeriods: number };
+export type IndicatorVisibility = { garch: boolean; hv: boolean; vwaps: boolean; vwapBands: boolean; previousLevels: boolean; volumeAnomalies: boolean; profile: boolean; previousProfile: boolean; reversal: boolean; breakout: boolean; trend: boolean; vwapDeviation: boolean };
+type MiniVisibility = ComponentProps<typeof PerpetualMiniChart>["visibility"];
+type MiniSignalParams = ComponentProps<typeof PerpetualMiniChart>["signalParams"];
 
-function TradfiMiniChart({ symbol, interval, instruments, onSymbolChange, indicatorParams, indicatorVisibility, seriesStyleOverride }: { symbol: string; interval: string; instruments: Instrument[]; onSymbolChange: (symbol: string) => void; indicatorParams: IndicatorParams; indicatorVisibility: IndicatorVisibility; seriesStyleOverride: "candles" | "line" | null }) {
+export function TradfiMiniChart({ symbol, interval, instruments, onSymbolChange, indicatorParams, indicatorVisibility, seriesStyleOverride, embedded = false }: { symbol: string; interval: string; instruments: UnifiedAsset[]; onSymbolChange: (symbol: string) => void; indicatorParams: IndicatorParams; indicatorVisibility: IndicatorVisibility; seriesStyleOverride: "candles" | "line" | null; embedded?: boolean }) {
   const [candles, setCandles] = useState<Candle[]>([]);
   const [indicators, setIndicators] = useState<TradfiIndicators | null>(null);
   const [loading, setLoading] = useState(true);
@@ -151,9 +153,9 @@ function TradfiMiniChart({ symbol, interval, instruments, onSymbolChange, indica
   const trendAvailable = interval === "5m" && (instrument?.category === "indices" || instrument?.category === "forex" || instrument?.category === "stocks");
   const trendSignals = indicatorVisibility.trend && trendAvailable ? (indicators?.trend.signals ?? []).filter(signal => candleTimes.has(signal.time)) : emptySignals;
   const vwapDeviationSignals = indicatorVisibility.vwapDeviation ? (indicators?.vwapDeviation.signals ?? []).filter(signal => candleTimes.has(signal.time)) : emptySignals;
-  return <section className="tradfi-chart-tile">
+  return <section className={`tradfi-chart-tile ${embedded ? "crossmarket-inner tradfi-crossmarket-inner" : ""}`}>
     <header className="tradfi-chart-tile-head">
-      <InstrumentSelect value={symbol} instruments={instruments} onChange={onSymbolChange} label="Ativo do gráfico"/>
+      {embedded ? <span>{instrument?.name ?? symbol} · {interval.toUpperCase()}</span> : <InstrumentSelect value={symbol} instruments={instruments} onChange={onSymbolChange} label="Ativo do gráfico"/>}
       <span>{interval.toUpperCase()} · {isHyperliquidInstrument(instrument?.category) ? "HYPERLIQUID" : "BINGX"}</span>
     </header>
     <div className="tradfi-grid-chartarea">
@@ -162,7 +164,32 @@ function TradfiMiniChart({ symbol, interval, instruments, onSymbolChange, indica
   </section>;
 }
 
-export default function TradfiTerminal({ embedded = false, initialCategory = "indices" }: { embedded?: boolean; initialCategory?: Instrument["category"] }) {
+export function CrossMarketMiniChart({ symbol, onSymbolChange, assetCatalog, quote, snapshot, visibility, signalParams, indicatorParams, indicatorVisibility, seriesStyle, interval, riskRewardMode, riskRewardResetKey, onRiskRewardComplete }: {
+  symbol: string; onSymbolChange: (symbol: string) => void; assetCatalog: UnifiedAsset[]; quote?: UnifiedQuote; snapshot?: MarketSnapshot;
+  visibility: MiniVisibility; signalParams: MiniSignalParams; indicatorParams: IndicatorParams; indicatorVisibility: IndicatorVisibility;
+  seriesStyle: "candles" | "line" | null; interval: string; riskRewardMode: boolean; riskRewardResetKey: number; onRiskRewardComplete: () => void;
+}) {
+  const selected = assetCatalog.find(asset => asset.symbol === symbol);
+  const isCrypto = selected?.category === "crypto";
+  return <section className="panel unified-cross-chart">
+    <header className="unified-cross-chart-head">
+      <select value={symbol} onChange={event => onSymbolChange(event.target.value)} aria-label="Ativo do gráfico auxiliar">
+        {ASSET_CATEGORY_ORDER.map(category => {
+          const options = assetCatalog.filter(asset => asset.category === category).slice().sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
+          return options.length ? <optgroup key={category} label={ASSET_CATEGORY_LABELS[category]}>{options.map(asset => <option key={asset.symbol} value={asset.symbol}>{asset.name} · {asset.symbol}</option>)}</optgroup> : null;
+        })}
+      </select>
+      <span className="unified-cross-chart-quote">{quote?.price != null ? quote.price.toLocaleString("en-US", { maximumFractionDigits: 5 }) : snapshot?.price != null ? snapshot.price.toLocaleString("en-US", { maximumFractionDigits: 5 }) : "—"}</span>
+    </header>
+    <div className="unified-cross-chart-body">
+      {isCrypto
+        ? <PerpetualMiniChart key={`perp:${symbol}`} symbol={symbol} onSymbolChange={onSymbolChange} snapshot={snapshot} visibility={visibility} signalParams={signalParams} seriesStyle={seriesStyle ?? "candles"} interval={interval} riskRewardMode={riskRewardMode} riskRewardResetKey={riskRewardResetKey} onRiskRewardComplete={onRiskRewardComplete} embedded/>
+        : <TradfiMiniChart key={`tradfi:${symbol}`} symbol={symbol} interval={interval} instruments={assetCatalog} onSymbolChange={onSymbolChange} indicatorParams={indicatorParams} indicatorVisibility={indicatorVisibility} seriesStyleOverride={seriesStyle} embedded/>}
+    </div>
+  </section>;
+}
+
+export default function TradfiTerminal({ embedded = false, initialCategory = "indices", primarySymbol, assetCatalog = [], onPrimarySymbolChange, onQuoteUpdate, quotes = {} }: { embedded?: boolean; initialCategory?: Instrument["category"]; primarySymbol?: string; assetCatalog?: UnifiedAsset[]; onPrimarySymbolChange?: (symbol: string) => void; onQuoteUpdate?: (quotes: Record<string, UnifiedQuote>) => void; quotes?: Record<string, UnifiedQuote> }) {
   const initialCategoryRef = useRef(initialCategory);
   const [instruments, setInstruments] = useState<Instrument[]>([]);
   const [watchQuotes, setWatchQuotes] = useState<Record<string, WatchQuote>>({});
@@ -200,6 +227,13 @@ export default function TradfiTerminal({ embedded = false, initialCategory = "in
   const [snapshot, setSnapshot] = useState<TradfiMarket | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (primarySymbol) {
+      const item = assetCatalog.find(asset => asset.symbol === primarySymbol);
+      if (item?.market === "tradfi") { setCategory(item.category as Instrument["category"]); setSymbol(primarySymbol); }
+    }
+  }, [primarySymbol, assetCatalog]);
 
   useEffect(() => {
     try { setWatchlistCollapsed(localStorage.getItem(watchlistPreferenceKey) === "true"); } catch { /* Storage may be disabled by the browser. */ }
@@ -244,9 +278,14 @@ export default function TradfiTerminal({ embedded = false, initialCategory = "in
       const saved = JSON.parse(localStorage.getItem(chartPreferenceKey) ?? "{}") as { symbol?: string };
       preferredSymbol = instruments.find(item => item.symbol === saved.symbol && item.category === initialCategory)?.symbol;
     } catch { /* Ignore invalid saved chart preferences. */ }
-    const nextSymbol = preferredSymbol ?? first?.symbol;
+    const parentSymbol = instruments.find(item => item.symbol === primarySymbol && item.category === initialCategory)?.symbol;
+    const nextSymbol = parentSymbol ?? preferredSymbol ?? first?.symbol;
     if (nextSymbol) setSymbol(nextSymbol);
-  }, [initialCategory, instruments]);
+  }, [initialCategory, instruments, primarySymbol]);
+
+  useEffect(() => {
+    if (onQuoteUpdate) onQuoteUpdate(Object.fromEntries(Object.entries(watchQuotes).map(([key, value]) => [key, { price: value.price, changePercent: value.changePercent }])));
+  }, [watchQuotes, onQuoteUpdate]);
 
   useEffect(() => {
     if (!chartPrefsLoaded || !symbol) return;
@@ -257,15 +296,16 @@ export default function TradfiTerminal({ embedded = false, initialCategory = "in
     setSecondarySymbols(current => {
       const selectedSymbols = new Set([symbol]);
       return Array.from({ length: 5 }, (_, index) => {
-        const categoryAssets = instruments.filter(item => item.category === category);
-        const candidatePool = [...categoryAssets, ...instruments.filter(item => item.category !== category)];
+        const availableAssets = assetCatalog.length ? assetCatalog : instruments;
+        const categoryAssets = availableAssets.filter(item => item.category === category);
+        const candidatePool = [...categoryAssets, ...availableAssets.filter(item => item.category !== category)];
         const existing = candidatePool.find(item => item.symbol === current[index] && !selectedSymbols.has(item.symbol));
         const candidate = existing ?? candidatePool.find(item => !selectedSymbols.has(item.symbol));
         if (candidate) selectedSymbols.add(candidate.symbol);
         return candidate?.symbol ?? "";
       });
     });
-  }, [category, instruments, symbol]);
+  }, [assetCatalog, category, instruments, symbol]);
 
   useEffect(() => {
     let active = true;
@@ -427,8 +467,8 @@ export default function TradfiTerminal({ embedded = false, initialCategory = "in
               <span><i style={{ background: "linear-gradient(90deg,#f05ccc 50%,#b9e64f 50%)" }}/>M−1 H/L</span>
             </div>
             <div className={`tradfi-chart-grid preset-${chartLayout}`}>
-              <section className="tradfi-chart-tile tradfi-primary-tile"><header className="tradfi-chart-tile-head"><InstrumentSelect value={symbol} instruments={instruments} onChange={setSymbol} label="Ativo do gráfico principal"/><span>{interval.toUpperCase()} · {isHyperliquidInstrument(selected?.category) ? "HYPERLIQUID" : "BINGX"} · PRINCIPAL</span></header><div className="tradfi-grid-chartarea">{loading ? <div className="loading">Carregando candles…</div> : candles.length ? <MarketChart key={`${symbol}:${interval}:${mainChartStyle}`} candles={candles} symbol={symbol} interval={interval} seriesStyle={mainChartStyle} zones={indicators?.zones ?? null} showGarch={showGarch} showHv={showHv} showVolumeAnomalies={showVolumeAnomalies} overlays={indicators?.overlays ?? null} showVwaps={showVwaps} showVwapBands={showVwapBands} showPreviousLevels={showPreviousLevels} showSessionVolumeProfile={showSessionVolumeProfile} showPreviousSessionProfile={showPreviousSessionProfile} signals={showReversal ? indicators?.reversal.signals ?? emptySignals : emptySignals} breakoutSignals={showBreakout ? indicators?.breakout.signals ?? emptySignals : emptySignals} trendSignals={chartTrendSignals} vwapDeviationSignals={chartVwapDeviationSignals}/> : <div className="chartfallback">Sem candles para a sessão atual.</div>}</div></section>
-              {secondarySymbols.slice(0, chartLayout === "dual" ? 1 : chartLayout === "six" ? 5 : chartLayout === "standard" ? 2 : 0).map((secondarySymbol, index) => secondarySymbol ? <TradfiMiniChart key={index} symbol={secondarySymbol} interval={interval} instruments={instruments} indicatorParams={indicatorParams} indicatorVisibility={indicatorVisibility} seriesStyleOverride={mainChartStyleOverride} onSymbolChange={next => setSecondarySymbols(current => { const duplicate = current.findIndex((value, itemIndex) => itemIndex !== index && value === next); if (duplicate >= 0) { const copy = [...current]; copy[index] = next; copy[duplicate] = current[index]; return copy; } return current.map((value, itemIndex) => itemIndex === index ? next : value); })}/> : null)}
+              <section className="tradfi-chart-tile tradfi-primary-tile"><header className="tradfi-chart-tile-head"><InstrumentSelect value={symbol} instruments={assetCatalog.length ? assetCatalog : instruments.map(item => ({ ...item, market: "tradfi" as const }))} onChange={next => { setSymbol(next); onPrimarySymbolChange?.(next); }} label="Ativo do gráfico principal"/><span>{interval.toUpperCase()} · {isHyperliquidInstrument(selected?.category) ? "HYPERLIQUID" : "BINGX"} · PRINCIPAL</span></header><div className="tradfi-grid-chartarea">{loading ? <div className="loading">Carregando candles…</div> : candles.length ? <MarketChart key={`${symbol}:${interval}:${mainChartStyle}`} candles={candles} symbol={symbol} interval={interval} seriesStyle={mainChartStyle} zones={indicators?.zones ?? null} showGarch={showGarch} showHv={showHv} showVolumeAnomalies={showVolumeAnomalies} overlays={indicators?.overlays ?? null} showVwaps={showVwaps} showVwapBands={showVwapBands} showPreviousLevels={showPreviousLevels} showSessionVolumeProfile={showSessionVolumeProfile} showPreviousSessionProfile={showPreviousSessionProfile} signals={showReversal ? indicators?.reversal.signals ?? emptySignals : emptySignals} breakoutSignals={showBreakout ? indicators?.breakout.signals ?? emptySignals : emptySignals} trendSignals={chartTrendSignals} vwapDeviationSignals={chartVwapDeviationSignals}/> : <div className="chartfallback">Sem candles para a sessão atual.</div>}</div></section>
+              {secondarySymbols.slice(0, chartLayout === "dual" ? 1 : chartLayout === "six" ? 5 : chartLayout === "standard" ? 2 : 0).map((secondarySymbol, index) => secondarySymbol ? <CrossMarketMiniChart key={index} symbol={secondarySymbol} onSymbolChange={next => setSecondarySymbols(current => { const duplicate = current.findIndex((value, itemIndex) => itemIndex !== index && value === next); if (duplicate >= 0) { const copy = [...current]; copy[index] = next; copy[duplicate] = current[index]; return copy; } return current.map((value, itemIndex) => itemIndex === index ? next : value); })} assetCatalog={assetCatalog} quote={quotes[secondarySymbol]} visibility={{ garch: showGarch, hv: showHv, volume: showVolumeAnomalies, vwaps: showVwaps, vwapBands: showVwapBands, previous: showPreviousLevels, profile: showSessionVolumeProfile, previousProfile: showPreviousSessionProfile, monochrome: false, reversal: showReversal, breakout: showBreakout, trend: showTrend, dv: showVwapDeviation }} signalParams={{ minSigma: 1, touchTolerancePct: 0.1, minReversalScore: 50, cooldownCandles: 10, buyEnabled: true, sellEnabled: true, garchSignalEnabled: true, hvSignalEnabled: true, volumeFilterEnabled: true, breakoutPercentile: 10, breakoutVolumeMultiple: 2, breakoutAtrMultiple: 0.15, breakoutBuyEnabled: true, breakoutSellEnabled: true, dvVolumeHigh, dvVolumeLow, dvSpreadWide, dvSpreadNarrow, dvCloseExtreme, dvAveragePeriods }} indicatorParams={indicatorParams} indicatorVisibility={indicatorVisibility} seriesStyle={mainChartStyleOverride ?? "candles"} interval={interval} riskRewardMode={false} riskRewardResetKey={0} onRiskRewardComplete={() => undefined}/> : null)}
             </div>
             <div className="tradfi-signal-summary">
               <div><span className="tradfi-signal-label">RADAR DE REVERSÃO · MODELO INDEPENDENTE</span><strong className={indicators?.reversal.latest?.direction === "BUY" ? "pos" : indicators?.reversal.latest?.direction === "SELL" ? "neg" : ""}>{indicators?.reversal.latest ? `${indicators.reversal.latest.direction} · ${indicators.reversal.latest.score}/100 · ${indicators.reversal.latest.source} ${indicators.reversal.latest.sigma}σ` : "Sem sinal confirmado recente"}</strong><small>{indicators?.reversal.latest?.pattern ?? "Bandas diárias GARCH/HV252 · mínimo 1σ · candle fechado"}</small></div>
