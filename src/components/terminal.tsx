@@ -2,23 +2,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bell, ChevronLeft, CircleHelp, Crosshair, Database, Maximize2, Radio, Search, Settings2, Wifi } from "lucide-react";
 import MarketChart, { type RiskRewardLevels } from "@/components/market-chart";
-import PerpetualMiniChart from "@/components/perpetual-mini-chart";
+import { CrossMarketMiniChart } from "@/components/tradfi-terminal";
 import MarketAlerts from "@/components/market-alerts";
 import { fmtCompact, fmtPrice, fmtTime, getJson, getMarketWsBase, getMarketWsToken, marketDataLabel, type BreakoutSignalData, type Candle, type ChartOverlays, type MarketSnapshot, type ReversalSignalData, type TrendSignalData, type VolatilityZones, type VwapDeviationSignalData } from "@/lib/market";
-
-const assets = [
-  "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT",
-  "ADAUSDT", "DOGEUSDT", "AVAXUSDT", "LINKUSDT", "DOTUSDT",
-  "LTCUSDT", "BCHUSDT", "SUIUSDT", "TRXUSDT", "NEARUSDT",
-  "APTUSDT", "ARBUSDT", "OPUSDT", "INJUSDT", "FILUSDT",
-  "UNIUSDT", "ETCUSDT", "ATOMUSDT", "AAVEUSDT", "WIFUSDT",
-];
+import { CRYPTO_ASSETS, CRYPTO_INSTRUMENTS, type UnifiedAsset, type UnifiedQuote } from "@/lib/assets";
 const intervals = ["1m", "5m", "15m", "1h", "4h", "1d"];
 const nameOf = (symbol: string) => symbol.replace("USDT", "");
 type ChartPreset = "standard" | "dual" | "single" | "six";
 const chartPresetKey = "nexus-perpetual-chart-preset-v1";
-export default function Terminal({ embedded = false }: { embedded?: boolean }) {
-  const [symbol, setSymbol] = useState("BTCUSDT");
+export default function Terminal({ embedded = false, primarySymbol, assetCatalog = CRYPTO_INSTRUMENTS, onPrimarySymbolChange, onQuoteUpdate, quotes = {} }: { embedded?: boolean; primarySymbol?: string; assetCatalog?: UnifiedAsset[]; onPrimarySymbolChange?: (symbol: string) => void; onQuoteUpdate?: (quotes: Record<string, UnifiedQuote>) => void; quotes?: Record<string, UnifiedQuote> }) {
+  const [symbol, setSymbol] = useState(primarySymbol ?? "BTCUSDT");
   const [miniSymbols, setMiniSymbols] = useState(["ETHUSDT", "AAVEUSDT", "SOLUSDT", "LINKUSDT", "DOGEUSDT"]);
   const [chartPreset, setChartPreset] = useState<ChartPreset>("standard");
   const [chartPresetReady, setChartPresetReady] = useState(false);
@@ -97,6 +90,12 @@ export default function Terminal({ embedded = false }: { embedded?: boolean }) {
   useEffect(() => {
     if (chartPresetReady) window.localStorage.setItem(chartPresetKey, chartPreset);
   }, [chartPreset, chartPresetReady]);
+
+  useEffect(() => { if (primarySymbol && CRYPTO_ASSETS.includes(primarySymbol)) setSymbol(primarySymbol); }, [primarySymbol]);
+
+  useEffect(() => {
+    if (onQuoteUpdate) onQuoteUpdate(Object.fromEntries(Object.entries(markets).map(([key, value]) => [key, { price: value.price, changePercent: value.change24h }])));
+  }, [markets, onQuoteUpdate]);
 
   useEffect(() => {
     const updateClock = () => setClock(Date.now());
@@ -474,11 +473,11 @@ export default function Terminal({ embedded = false }: { embedded?: boolean }) {
       <div className={`layout ${watchlistCollapsed ? "watchlist-collapsed" : ""}`}>
         <aside className={`panel watchlist ${watchlistCollapsed ? "collapsed" : ""}`}>
           <div className="panelhead watchlist-head">
-            <span className="paneltitle">Watchlist · Cripto</span><span className="badge">{assets.length} PERP</span>
+            <span className="paneltitle">Watchlist · Cripto</span><span className="badge">{CRYPTO_ASSETS.length} PERP</span>
             <button className="watchlist-toggle" type="button" aria-label={watchlistCollapsed ? "Expandir watchlist" : "Minimizar watchlist"} aria-expanded={!watchlistCollapsed} aria-controls="perpetual-watchlist-content" title={watchlistCollapsed ? "Expandir watchlist" : "Minimizar watchlist"} onClick={() => setWatchlistCollapsed(value => !value)}><ChevronLeft size={15}/></button>
           </div>
           <div id="perpetual-watchlist-content" className="watchlist-content" hidden={watchlistCollapsed}>
-            {assets.map((asset) => { const m = markets[asset]; const ticker = nameOf(asset); const icon = asset === "BTCUSDT" ? "₿" : asset === "ETHUSDT" ? "Ξ" : ticker.slice(0, 1); return <button key={asset} className={`watchrow ${symbol === asset ? "selected" : ""}`} onClick={() => setSymbol(asset)}>
+            {CRYPTO_ASSETS.map((asset) => { const m = markets[asset]; const ticker = nameOf(asset); const icon = asset === "BTCUSDT" ? "₿" : asset === "ETHUSDT" ? "Ξ" : ticker.slice(0, 1); return <button key={asset} className={`watchrow ${symbol === asset ? "selected" : ""}`} onClick={() => { setSymbol(asset); onPrimarySymbolChange?.(asset); }}>
               <div className="coinicon">{icon}</div><div><div className="coinname">{ticker} <span style={{ color: "#697687", fontWeight: 400 }}>/ USD</span></div><div className="coinsub">Hyperliquid Perpetual</div></div>
               <div><div className="coinprice mono">{fmtPrice(m?.price, m?.price && m.price < 10 ? 4 : 2)}</div><div className={`change ${directionClass(m?.change24h)}`}>{m?.change24h == null ? "—" : `${m.change24h >= 0 ? "+" : ""}${m.change24h.toFixed(2)}%`}</div></div>
             </button>; })}
@@ -500,7 +499,7 @@ export default function Terminal({ embedded = false }: { embedded?: boolean }) {
         </section>
 
       {chartPreset !== "single" && <div className="perpetual-secondary-grid" aria-label="Gráficos auxiliares">
-        {miniSymbols.slice(0, chartPreset === "dual" ? 1 : chartPreset === "six" ? 5 : 2).map((miniSymbol, index) => <PerpetualMiniChart key={index} symbol={miniSymbol} onSymbolChange={next => setMiniSymbols(current => current.map((value, itemIndex) => itemIndex === index ? next : value))} snapshot={markets[miniSymbol]} visibility={miniChartVisibility} signalParams={miniSignalParams} seriesStyle={mainChartStyle} interval={interval} riskRewardMode={riskRewardMode} riskRewardResetKey={riskRewardResetKey} onRiskRewardComplete={() => setRiskRewardMode(false)}/>) }
+        {miniSymbols.slice(0, chartPreset === "dual" ? 1 : chartPreset === "six" ? 5 : 2).map((miniSymbol, index) => <CrossMarketMiniChart key={index} symbol={miniSymbol} onSymbolChange={next => setMiniSymbols(current => current.map((value, itemIndex) => itemIndex === index ? next : value))} assetCatalog={assetCatalog} quote={quotes[miniSymbol] ?? (markets[miniSymbol] ? { price: markets[miniSymbol].price, changePercent: markets[miniSymbol].change24h } : undefined)} snapshot={markets[miniSymbol]} visibility={miniChartVisibility} signalParams={miniSignalParams} indicatorParams={{ dvVolumeHigh, dvVolumeLow, dvSpreadWide, dvSpreadNarrow, dvCloseExtreme, dvAveragePeriods }} indicatorVisibility={{ garch: showGarchZones, hv: showHvZones, vwaps: showAnchoredVwaps, vwapBands: showVwapBands, previousLevels: showPreviousLevels, volumeAnomalies: showVolumeAnomalies, profile: showSessionVolumeProfile, previousProfile: showPreviousSessionProfile, reversal: true, breakout: true, trend: showTrendSignals, vwapDeviation: showVwapDeviation }} seriesStyle={mainChartStyle} interval={interval} riskRewardMode={riskRewardMode} riskRewardResetKey={riskRewardResetKey} onRiskRewardComplete={() => setRiskRewardMode(false)}/>) }
       </div>
       }
       </div>
@@ -558,7 +557,7 @@ export default function Terminal({ embedded = false }: { embedded?: boolean }) {
         </div>
       </div>
 
-      <div className="alerts-section"><MarketAlerts symbols={assets} markets={markets}/></div>
+      <div className="alerts-section"><MarketAlerts symbols={CRYPTO_ASSETS} markets={markets}/></div>
 
       <div className="statusbar"><span><Wifi size={11} color={apiState === "connected" ? "#44d49a" : "#f0bd61"}/> {apiState === "connected" ? "API conectada" : apiState === "error" ? "API indisponível" : "Conectando API"}</span><span>{marketDataLabel}</span><span>Snapshot {fmtTime(current?.receivedAt)}</span><span>Latência {current?.latencyMs != null ? `${current.latencyMs} ms` : "—"}</span>{(betaLimitMessage || apiMessage) && <span className="neg" title={betaLimitMessage || apiMessage}>{(betaLimitMessage || apiMessage).slice(0, 85)}</span>}<button className="alertbutton" onClick={() => document.getElementById("alerts")?.scrollIntoView({ behavior: "smooth" })}><Bell size={11}/>Configurar alertas</button><span className="right">SOMENTE ANÁLISE · NÃO ENVIA ORDENS</span><CircleHelp size={12}/></div>
     </div>

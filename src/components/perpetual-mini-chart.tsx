@@ -12,7 +12,7 @@ type Visibility = { garch: boolean; hv: boolean; volume: boolean; vwaps: boolean
 
 type SignalParams = { minSigma: number; touchTolerancePct: number; minReversalScore: number; cooldownCandles: number; buyEnabled: boolean; sellEnabled: boolean; garchSignalEnabled: boolean; hvSignalEnabled: boolean; volumeFilterEnabled: boolean; breakoutPercentile: number; breakoutVolumeMultiple: number; breakoutAtrMultiple: number; breakoutBuyEnabled: boolean; breakoutSellEnabled: boolean; dvVolumeHigh: number; dvVolumeLow: number; dvSpreadWide: number; dvSpreadNarrow: number; dvCloseExtreme: number; dvAveragePeriods: number };
 
-export default function PerpetualMiniChart({ symbol, onSymbolChange, snapshot, visibility, signalParams, seriesStyle, interval, riskRewardMode, riskRewardResetKey, onRiskRewardComplete }: { symbol: string; onSymbolChange: (symbol: string) => void; snapshot?: MarketSnapshot; visibility: Visibility; signalParams: SignalParams; seriesStyle: "candles" | "line"; interval: string; riskRewardMode: boolean; riskRewardResetKey: number; onRiskRewardComplete: () => void }) {
+export default function PerpetualMiniChart({ symbol, onSymbolChange, snapshot, visibility, signalParams, seriesStyle, interval, riskRewardMode, riskRewardResetKey, onRiskRewardComplete, embedded = false }: { symbol: string; onSymbolChange: (symbol: string) => void; snapshot?: MarketSnapshot; visibility: Visibility; signalParams: SignalParams; seriesStyle: "candles" | "line"; interval: string; riskRewardMode: boolean; riskRewardResetKey: number; onRiskRewardComplete: () => void; embedded?: boolean }) {
   const [candles, setCandles] = useState<Candle[]>([]);
   const [zones, setZones] = useState<VolatilityZones | null>(null);
   const [overlays, setOverlays] = useState<ChartOverlays | null>(null);
@@ -127,7 +127,7 @@ export default function PerpetualMiniChart({ symbol, onSymbolChange, snapshot, v
   };
   const setRiskLevel = (level: keyof RiskRewardLevels, value: number) => setRiskRewardLevels(current => ({ ...current, [level]: value }));
 
-  return <section className="panel perpetual-mini-panel">
+  return <section className={`panel perpetual-mini-panel ${embedded ? "crossmarket-inner perpetual-crossmarket-inner" : ""}`}>
     <header className="perpetual-mini-head">
       <select value={symbol} onChange={event => onSymbolChange(event.target.value)} aria-label="Ativo do gráfico auxiliar">
         {instruments.map(asset => <option key={asset} value={asset}>{assetName(asset)} / USD</option>)}
