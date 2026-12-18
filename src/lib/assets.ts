@@ -49,6 +49,7 @@ export const TRADFI_FALLBACK_INSTRUMENTS: UnifiedAsset[] = [
   ["NCFXUSD2CHF-USDT", "USD/CHF", "forex"],
   ["NCFXAUD2JPY-USDT", "AUD/JPY", "forex"],
   ["NCCOGOLD2USD-USDT", "Ouro", "commodities"],
+  ["NCCOXAG2USD-USDT", "Prata", "commodities"],
   ["NCCO1OILWTI2USD-USDT", "Petróleo WTI", "commodities"],
   ["NCCO1OILBRENT2USD-USDT", "Petróleo Brent", "commodities"],
   ["NCCO724COPPER2USD-USDT", "Cobre", "commodities"],
